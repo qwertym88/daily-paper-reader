@@ -1,0 +1,2719 @@
+RetraQ: Manifold-Constrained Critic
+Guidance for Flow Policies in RL
+Xuanzhuo Liu1, Wu Chen2, Ruixiang Wu3, Shuai Yuan4
+Chuankang Li2, Tongxin Li3, Maoqing Yao2, Guanghui Ren2
+1Stanford University
+2AGIBOT Innovation (Shanghai) Technology Co., Ltd.
+3The Chinese University of Hong Kong, Shenzhen
+4Southeast University
+ABSTRACT
+A learned critic can improve a pretrained flow-matching policy by steering sam-
+pled actions toward higher predicted value. However, even a critic that fits the
+behavior data well can provide misleading action gradients. Gradient components
+pointing away from the data-supported region are weakly constrained by behavior
+data and can lead guidance to exploit critic extrapolation errors. We introduce Re-
+traQ (Retraction-based Q-guidance), which uses geometry encoded by the pre-
+trained flow to constrain both the direction and the destination of critic guidance.
+A single velocity evaluation of the frozen flow defines a denoising map. RetraQ
+filters the critic gradient with the map’s Jacobian and applies the map itself to
+correct the updated action. Our analysis characterizes when these operations ap-
+proximate tangent filtering and retraction onto the behavior manifold. The same
+update guides actions at test time and provides targets for policy distillation and
+online reinforcement learning. In controlled studies, RetraQ improves true return
+while keeping refined actions close to the data-supported region, and its distilla-
+tion targets remain more stable than those of raw critic ascent. In offline-to-online
+training on LIBERO and OGBench, RetraQ achieves higher mean final success
+than the evaluated critic-guidance baselines. On a real-world plug-insertion task,
+test-time RetraQ improves the success rate of a behavior-cloned π0.5 policy from
+55.0% to 76.7%. Online training further increases success to 98.3% in only 30
+minutes and 100% within one hour.
+Project page: https://2027ICLR.github.io/retraq/
+1
+INTRODUCTION
+Generative policies can model complex, multimodal action distributions that arise in robot manipu-
+lation (Florence et al., 2022; Shafiullah et al., 2022). Flow-matching policies, in particular, learn a
+velocity field that transports noise into actions and can generate action chunks with only a few deter-
+ministic integration steps (Lipman et al., 2023; Liu et al., 2023b). Their efficient sampling and sim-
+ple regression objective make them well suited to behavioral cloning (BC). Recent vision-language-
+action policies have adopted flow matching as their core action-generation mechanism (Black et al.,
+2025b;a; NVIDIA et al., 2025).
+However, behavior cloning does not directly optimize task outcomes and can inherit suboptimal
+behavior from its training data. In precise manipulation, a policy may complete most of a task yet
+still fail at a critical stage, such as aligning a plug before insertion. Reinforcement learning (RL)
+provides a natural way to improve such behaviors using reward feedback (Luo et al., 2025; Physical
+Intelligence et al., 2025). For a pretrained flow policy, this feedback can be incorporated through
+a learned critic: following its action gradient ∇aQ(s, a) can steer sampled actions toward higher
+predicted return (Silver et al., 2014; Wang et al., 2023; Psenka et al., 2024; Park et al., 2025b).
+The difficulty is that a critic can predict returns well for actions in the training data, yet its gradi-
+ents may still provide unreliable directions for policy improvement. (D’Oro & Ja´skowski, 2020).
+Consider the idealized case in which behavior actions at a fixed context lie on a smooth, lower-
+1
+arXiv:2611.32148v1  [cs.LG]  24 Nov 2026
+
+
+(a) Why filter and retract
+Raw critic ascent can leave the support
+a
+ηg
+high predicted
+value
+off support
+g = ∇aQφ(s, a); both rows use the same step η
+ℳs
+RetraQ: filter and retract
+high predicted
+value
+ηg
+ã
+retract
+a
+ã = a + ηJRg
+a+ = R(s, ã)
+ℳs
+(b) RetraQ on a π0.5 policy
+head
+wrist
+“insert
+the plug”
+robot
+state
+π0.5 flow policy πθ
+VLM backbone + action expert
+a
+critic Qφ(s, a)
+g = ∇aQφ
+g
+❄ frozen copy vθ¯
+denoising map R
+copy at init
+JR
+R
+Filter & step
+ã = a + ηJRg
+ã
+Retract
+a+ = R(s, ã)
+RetraQ, repeat M steps (a ← a+)
+a⋆ = a(M)
+execute a⋆
+test time
+distill into πθ
+training, target sg(a⋆)
+no backprop through the sampling path
+(c) Real-robot results
+plug insertion task
+success rate (%)
+55.0
+BC
+n = 60
+76.7
+Test-time
+guidance
+n = 60
+98.3
+Online,
+30 min
+3 × 60
+100.0
+Online,
+1 h
+3 × 60
+Figure 1:
+RetraQ at a glance. Left: raw critic ascent can move actions away from the behavior
+manifold Ms by following normal gradient components. RetraQ uses the Jacobian JR of a frozen
+flow’s denoising map R to filter the gradient and uses R to correct the updated action, constraining
+the update direction and destination. Right: for a π0.5 policy, a frozen copy of the flow defines
+R. The refined action a+ is executed at test time or used as a stop-gradient training target, without
+backpropagating through the policy’s sampling trajectory.
+dimensional manifold. Two differentiable critics that agree on a local patch of the manifold must
+have the same tangential derivatives, while their normal derivatives can differ arbitrarily. Thus, even
+exact critic values on the data support leave the normal component of the action gradient undeter-
+mined. Following such a component can move an action away from the data-supported region, where
+a high predicted value may reflect critic extrapolation error rather than true improvement (Fujimoto
+et al., 2019). Filtering the direction alone is not sufficient: a finite step along a tangent direction
+can still leave a curved manifold. Reliable critic guidance therefore requires constraining both the
+update direction and its destination.
+We introduce RetraQ, which approximates both operations using geometry already encoded by a
+pretrained flow policy. At a chosen flow time, a frozen flow defines a denoising map from a noisy
+action to an estimate of its clean counterpart. RetraQ uses the Jacobian of this map to filter the
+critic gradient and applies the map after the ascent step to retract the updated action toward the
+data-supported manifold (Figure 1). Theoretically, we show that the denoising map approximates
+a retraction while its Jacobian approximates tangent-space projection, and we bound how errors of
+a learned velocity field enter both. Unlike denoising-based Riemannian optimization of a known
+objective (Kharitenko et al., 2026), RetraQ follows a learned critic with unidentified normal gradi-
+ents and obtains both operators from a flow policy. RetraQ requires no additional geometry model,
+and the filtering step is implemented with a Jacobian–vector product rather than backpropagation
+through the full sampling trajectory. The same refinement update applies to test-time guidance,
+offline and online policy distillation.
+We evaluate RetraQ in controlled problems, simulation benchmarks, and real-world plug insertion.
+In a controlled 16-dimensional problem with a known manifold, the learned flow’s Jacobian attenu-
+ates normal gradient components, and RetraQ keeps refined actions closest to the manifold among
+the compared critic-guided updates. In these controlled studies, RetraQ also attains higher true
+return and more stable distillation targets than raw critic ascent. In offline-to-online training on
+LIBERO and OGBench, RetraQ attains higher mean final success than the evaluated critic-guidance
+baselines. On real-world plug insertion, test-time RetraQ raises the success rate of a behavior-cloned
+π0.5 policy (Black et al., 2025a) from 55.0% to 76.7%, without updating the policy parameters. With
+online training, success reaches 98.3% within 30 minutes and 100% after one hour.
+Our contributions are:
+• Geometric analysis of critic-guidance. We analyze failure modes of critic guidance and
+establish conditions where flow denoising approximates tangent projection and retraction.
+2
+
+
+• Gradient filtering with flow retraction. We introduce RetraQ, which uses a pretrained
+flow’s Jacobian to filter critic gradients and its denoising map to retract updated actions.
+• Sim and real-robot validation. We validate the geometric mechanism and distillation
+stability in controlled studies, and demonstrate policy improvement in simulation and on a
+real-world contact-rich manipulation task.
+Section 6 discusses connections to denoising-based manifold optimization and related flow-policy
+improvement methods, and Appendix A extends the comparison.
+2
+PRELIMINARIES
+Flow-matching policies. Let s denote the context, including the observation, robot state, and task
+instruction, and let a ∈RD be an action chunk that concatenates a sequence of control commands.
+Let µ(· | s) denote the behavior action distribution. During training, flow matching samples a ∼
+µ(· | s) and independent noise z ∼N(0, ID), and forms xt = t a + (1 −t) z, t ∈[0, 1]. The
+velocity field vθ(s, x, t) is trained by squared-error regression to a −z (Lipman et al., 2023; Liu
+et al., 2023b). The policy generates actions by numerically integrating dx/dt = vθ(s, x, t) from
+x(0) = z to t = 1. For t < 1, a single velocity evaluation defines the clean-action estimate
+Dθ
+t (s, x) := x + (1 −t) vθ(s, x, t).
+(1)
+Since xt + (1 −t)(a −z) = a, under the population-optimal velocity v⋆(s, x, t) = E[a −z | xt =
+x, s], this map equals the posterior mean, D⋆
+t (s, x) = E[a | xt = x, s].
+Behavior manifold. For each fixed context s, we locally model the data-supported action set as a
+smooth k-dimensional embedded manifold Ms ⊂RD, with k < D. When s is fixed, we write M =
+Ms. At a ∈M, the tangent space TaM describes first-order variations along the manifold, while
+the normal space NaM is its orthogonal complement. Let PT (a) and PN(a) = ID −PT (a) denote
+the corresponding orthogonal projectors. We use the Euclidean metric in the flow’s normalized
+action coordinates. Let Πs(x) denote the point on Ms closest to x in Euclidean distance. We use
+this nearest-point projection locally where the closest point is unique.
+Critic-guided refinement. Let Q(s, a) be a learned estimate of expected return, differentiable in
+the action. Holding s fixed, we write Q(a) := Q(s, a) and g(a) := ∇aQ(a). We study refinements
+of an action sampled from the pretrained flow policy:
+a+ = C(a + ηF(a)g(a)) ,
+η > 0,
+(2)
+where F(a) ∈RD×D transforms the critic-gradient direction and C corrects the resulting endpoint.
+Their dependence on s is left implicit. Raw critic ascent corresponds to F = ID and C = id. The
+refined action can be executed directly or used as a regression target for the flow policy.
+Appendix A addresses existing critic-guided flow-policy improvement methods. Section 3 motivates
+tangent filtering and retraction, and Section 4 approximates both operations with the pretrained flow.
+3
+GEOMETRIC CONSTRAINTS ON CRITIC GUIDANCE
+Fix the context s, write M = Ms and Π = Πs, and consider an action a ∈M. Suppose two
+continuously differentiable critics agree on a local patch of M around a. Because their values
+change identically along every curve within this patch, their tangential gradients at a must agree.
+Their normal gradients, however, are unconstrained by these on-manifold values and can differ
+arbitrarily (Figure 2a). Thus, even exact critic values on the behavior manifold do not determine the
+full action gradient. Appendix B formalizes this observation and extends it to data concentrated in a
+thin neighborhood of the manifold.
+Direction: filter the critic gradient. Let g = ∇aQ(a) and decompose
+g = gT + gN,
+gT = PT (a)g,
+gN = PN(a)g.
+The tangential component gT is determined by how the critic varies along the behavior manifold,
+whereas gN depends on how the critic extends away from it. Following gN can move the action
+3
+
+
+(a) Direction. Values on M fix the tangential gradient,
+but not the normal one.
+M
+a
+gT
+∇Q1
+∇Q2
+PN∇Q1
+PN∇Q2
+Q1 = Q2 on M
+PT ∇Q1 = PT ∇Q2
+PN∇Q1̸ = PN∇Q2
+Q1 = u + 0.75 v
+Q2 = u −0.75 v
+(b) Destination. A finite tangent step leaves a curved
+M; a retraction returns it.
+TaM
+0
+M
+a
+η gT
+a + η gT
+Retra
+a+
+a + η gT /∈M
+a+ = Retra(η gT ) ∈M
+Figure 2:
+Constraints on the update direction and destination. (a) The critics Q1(u, v) =
+u + 0.75v and Q2(u, v) = u −0.75v agree on the behavior manifold M = {(u, 0) : u ∈R}. Their
+tangential gradients agree, while their normal components have opposite signs. (b) A finite tangent
+step from a leaves the circular manifold. Projecting the endpoint back onto the circle yields a+ and
+locally defines a retraction.
+into regions weakly supported by the behavior data, where high predicted value may reflect critic
+extrapolation error rather than true improvement (Fujimoto et al., 2019). We therefore retain only
+the tangential component, corresponding to F(a) = PT (a) in Eq. (2).
+Destination: correct the endpoint. Filtering the direction alone is insufficient. Because the tangent
+space is only a local linear approximation, a finite step a + ηgT can leave a curved manifold even
+when gT is exactly tangent (Figure 2b). For a sufficiently small tangent displacement ξ ∈TaM,
+nearest-point projection defines the local retraction
+Retra(ξ) := Π(a + ξ),
+which returns the stepped action to M while preserving the tangent displacement to first or-
+der (Boumal, 2023). Choosing F(a) = PT (a) and C = Π therefore gives the geometric update
+a+ = Π
+ a + ηgT
+
+= Retra(ηgT ).
+(3)
+Because gT is determined entirely by the critic values on the local manifold patch, this update is
+unchanged by arbitrary differences in normal critic derivatives.
+Local improvement guarantee. Let Qπ denote the true action-value function when the refined
+action chunk is followed by a fixed policy π. If the learned critic Q agrees with Qπ on the local
+manifold patch, then their tangential gradients also agree there. Consequently, under the smoothness
+conditions of Proposition 2, the ideal update in Eq. (3) strictly increases Qπ for all sufficiently small
+positive step sizes whenever gT̸ = 0. Formal statements and proofs are given in Appendix B.
+In practice, neither the behavior manifold nor the operators PT and Π are available explicitly. Sec-
+tion 4 shows how the pretrained flow policy provides approximations to both.
+4
+RETRAQ: RETRACTION-BASED Q-GUIDANCE
+Section 3 motivates two operations for critic guidance: tangent filtering with PT and endpoint cor-
+rection with Πs. RetraQ approximates both using a frozen behavior-cloned (BC) flow. In Eq. (2), it
+sets F = JR and C = R, where R is a denoising map of the flow and JR its Jacobian (Figure 3).
+4.1
+THE FLOW’S DENOISING MAP AS FILTER AND RETRACTION
+The denoising map. Let ¯θ denote the frozen parameters of the pretrained BC flow. Dividing Eq. (2)
+by t gives xt/t = a + σtz with σt := (1 −t)/t. Thus, after rescaling, a flow state can be viewed
+as a clean action corrupted by Gaussian noise. At a fixed guidance level tg ∈(0, 1), let σg := σtg.
+We interpret an input action a as the rescaled noisy observation xtg/tg and apply the clean-action
+estimate of Eq. (1), which takes one forward pass:
+R(s, a) := D
+¯θ
+tg(s, tga) = tga + (1 −tg) v¯θ(s, tga, tg),
+JR(s, a) := ∂R(s, a)
+∂a
+∈RD×D. (4)
+4
+
+
+πθ
+θ ←¯θ
+a
+➊critic gradient
+a
+g
+Ms
+g = ∇aQϕ(s, a)
+➋filter
+a
+eg
+eg = JR(s, a) g
+➌step & retract
+a
+ηeg
+a+
+a+ = R(s, a + ηeg)
+Qϕ
+TD
+R(s, a) = tga + (1 −tg) v¯θ(s, tga, tg)
+JR = ∂aR
+R
+a+
+execute
+a+
+distill
+LFM(θ; sg(a+))
+θ ←θ −α ∇θLFM
+Figure 3:
+One RetraQ update. ➊At an action a, the critic gradient g may contain components
+normal to the behavior manifold. ➋The Jacobian JR of the frozen flow’s denoising map keeps
+tangent directions and suppresses normal ones. ➌After a step along the filtered direction eg, the
+same map moves the action back toward the behavior manifold, giving a+. Repeating the update
+gives the refined action a⋆, which is executed or distilled into the actor πθ as a stop-gradient target.
+To see why R and JR approximate these two operators, consider the population-optimal velocity, for
+which the clean-action map is the posterior mean of the clean action (Section 2). Let A ∼µ(· | s)
+and Z ∼N(0, ID) be independent. Then (Manor & Michaeli, 2024)
+Ropt(s, a) = E
+
+A | A + σgZ = a
+
+,
+Jopt
+R (s, a) = σ−2
+g
+Cov
+
+A | A + σgZ = a
+
+.
+(5)
+Near the behavior manifold, this posterior concentrates around Πs(a) and varies primarily along
+tangent directions, suggesting R ≈Πs and JR ≈PT . Proposition 3 (Appendix B.3) makes this pre-
+cise. For a compact Ms with smooth positive density and for points inside a tubular neighborhood
+of radius smaller than its reach,
+Ropt(s, a) = Πs(a) + O(σ2
+g)
+|
+{z
+}
+➌retraction, C=Πs
+and, for a ∈Ms,
+Jopt
+R (s, a) = PT (a) + O(σ2
+g)
+|
+{z
+}
+➋tangent filter, F =PT
+.
+(6)
+For a learned flow, these approximations incur additional error from the velocity field and its input
+derivatives (Proposition 4). We use a fixed guidance level tg = 0.9 across all platforms. Ap-
+pendix C.1 discusses this choice.
+4.2
+THE RETRAQ UPDATE
+Replacing PT by JR and Πs by R in the ideal update of Eq. (3) gives RetraQ. For a context s, an
+action a, and a differentiable critic Q,
+➊
+g = ∇aQ(s, a)
+critic ascent direction,
+➋
+eg = JR(s, a) g
+filter the direction,
+➌
+a+ = R
+ s, a + η eg
+
+step and retract.
+(7)
+The update needs no manifold estimate or backpropagation through the sampling chain: step ➋is
+one Jacobian–vector product through R. Applying Eq. (7) M times to an initial action a(0) gives
+the refined action a⋆= REFINE(s, a(0)) (Algorithm 1); all experiments use M = 1. The step size
+η is calibrated once so that the critic-induced displacement of the first step matches a target dtarget
+(Appendix C.1).
+4.3
+CRITICS AND POLICY IMPROVEMENT
+RetraQ needs only the action gradient of a critic. The refined action a⋆is a constant (sg[·]) that is
+either executed or used as a regression target, in three settings that share REFINE (Table 5).
+Test-time guidance. All parameters stay fixed, and a⋆is executed. Standard rollouts record one
+action per state and so say little about how a slightly different action would fare, which is what
+∇aQ must capture. We therefore collect forked rollouts: at a few task-critical fork states, we replay
+the same prefix, perturb the chunk that the frozen policy predicts there (the reference chunk aref
+c
+of
+5
+
+
+Algorithm 1 Offline-to-online RetraQ. REFINE (lines 1–8) is shared by all settings: test-time guid-
+ance runs only REFINE and executes a⋆, and offline distillation skips line 12. The full version is
+Algorithm 2.
+Require: frozen BC flow v¯θ; demonstrations Ddemo; replay buffer D; guidance level tg; target displacement
+dtarget; refinement steps M; loss weights λimp, λBC
+1: function REFINE(s, a(0); ˆQ, η)
+2:
+for ℓ= 0, . . . , M −1 do
+3:
+g ←∇a ˆQ(s, a(ℓ))
+▷➊critic ascent direction
+4:
+eg ←JR(s, a(ℓ)) g
+▷➋damp normal part; one JVP
+5:
+a(ℓ+1) ←sg
+
+R(s, a(ℓ) + η eg)
+
+▷➌step, then retract
+6:
+end for
+7:
+return a⋆= a(M)
+8: end function
+9: θ ←¯θ; η ←unset
+▷actor starts at BC; ¯θ stays frozen
+10: Warm up the critic on Ddemo; actor fixed
+▷no targets from an untrained critic
+11: while training budget remains do
+12:
+Add labeled rollouts of πθ to D
+▷new data from current actor
+13:
+for each update cycle do
+14:
+Update the critic on D; freeze ˆQ = mini Qϕi
+▷fixed critic for this cycle
+15:
+for each actor step of the cycle do
+16:
+Sample {(sj, aexec
+j
+)}j from D
+▷executed chunks
+17:
+if η is unset then calibrate η on this batch
+▷then held fixed
+18:
+a⋆
+j ←REFINE(sj, aexec
+j
+; ˆQ, η); aBC
+j
+∼π¯θ(· | sj)
+▷target, anchor
+19:
+Take a gradient step on Lactor(θ)
+▷Eq. (9)
+20:
+end for
+21:
+end for
+22: end while
+fork group c), and let the frozen policy finish the episode. Since branches share the state, outcome
+differences can be attributed to the action. The fork critic scores the deviation from the reference,
+Qϕ(s, a) = sigmoid
+ Bψ(s) + Aω(a −aref
+c )
+
+,
+Aω(0) = 0,
+(8)
+so its action gradient comes entirely from Aω. Guidance is applied at detected fork states; elsewhere
+the BC policy runs unchanged (Appendix C.2.1).
+Distillation.
+In the other two settings, an actor πθ, initialized at ¯θ, fits refined actions with the
+flow-matching loss LFM(θ; s, a) := Et,z∥vθ(s, xt, t) −(a −z)∥2
+2 and is anchored to the frozen BC
+policy:
+Lactor(θ) = Es
+
+λimp LFM(θ; s, a⋆) + λBC LFM(θ; s, aBC)
+
+,
+aBC ∼π¯θ(· | s).
+(9)
+Offline distillation refines the current actor’s actions on a fixed dataset. Offline-to-online learning
+(Algorithm 1) interleaves collecting rollouts into a replay buffer D with critic and actor updates. Its
+twin TD critics (IQL (Kostrikov et al., 2022) on the robot) are regressed only at executed chunks,
+so their values are supported by data while their normal gradients are not, exactly the situation of
+Section 3; refinement therefore starts from executed chunks.
+5
+EXPERIMENTS
+We evaluate RetraQ at three levels. Controlled problems with a known manifold test the mechanism
+directly: whether the flow’s Jacobian filters normal directions, whether updates exploit the critic,
+and where the learned geometry begins to fail (Section 5.2). Simulation benchmarks with com-
+ponent ablations test whether the two constraints improve policies, and which one carries the gain
+(Section 5.3). A real-robot task tests the same update for test-time guidance, offline distillation, and
+offline-to-online learning (Section 5.4).
+6
+
+
+0.92
+0.95
+0.98
+tg
+0.0
+0.5
+1.0
+(a)
+Normal gain ↓
+0.92
+0.95
+0.98
+tg
+0.00
+0.04
+0.08
+(b)
+Tangent error ↓
+D
+2
+8
+32
+128
+512
+Raw Filter Raw
++R
+RFPI
+−10
+−1
+0
+1
+(c)
+Predicted vs. true
+critic
+true
+10−2
+10−1
+100
+distance to manifold
+−10
+−1
+0
+1
+BC
+Self-dist.
+Raw
+Filter
+Raw+R
+RFPI
+(d)
+Objective vs. distance
+Figure 4: Controlled problems with a known manifold. (a, b) Median normal gain (0: ideal filter;
+1: no filtering) and tangent error of the learned JR versus the guidance level, for flat manifolds
+of increasing dimension at a fixed flow-training budget. (c) D = 16 problem: objective predicted
+by the critic (light) and true objective (solid) after refinement. (d) True objective versus the 95th-
+percentile distance to the manifold. Symmetric-log scales in (c, d); details in Appendix D.2.
+5.1
+EXPERIMENTAL SETUP
+We use controlled problems with a known manifold; three simulation benchmarks, LIBERO (Liu
+et al., 2023a) (ten Goal and ten Object tasks, and the six Spatial tasks with the lowest BC success,
+since the remaining Spatial tasks leave little room for improvement), RoboMimic Can (Mandlekar
+et al., 2022), and OGBench cube-single (Park et al., 2025a); and a real-robot insertion task with a
+π0.5 policy (Black et al., 2025a). Baselines are our implementations of AWR (Peng et al., 2019),
+FlowDPG (Shi et al., 2026), Q-VGM (Wang et al., 2026), QAM (Li & Levine, 2026), and, on the
+robot, QGF (Zhou et al., 2026) and DSRL (Wagenmaker et al., 2025) (online). Component ablations
+isolate the two constraints: raw ascent a+ηg, filter-only a+ηJRg, Raw+R R(a+ηg), and RetraQ
+R(a + ηJRg); a self-distillation control refits the actor to its own actions. On the robot, a map-only
+control R(a) applies the map without a critic step. On LIBERO, we report the final checkpoint,
+averaged over three actor seeds and 30 episodes per task and seed. Appendix D gives the full
+protocols.
+5.2
+DOES THE FLOW PROVIDE THE GEOMETRY, AND DOES IT PREVENT EXPLOITATION?
+A known manifold lets us measure what success rates cannot: whether JR filters normal directions,
+whether the critic is exploited, and whether refined actions stay on the manifold (Figure 4). The
+flow’s Jacobian acts as a tangent filter, with the trade-off predicted by the theory. For D ≤32,
+the median normal gain stays below 0.1 at all but the highest guidance level, so JR removes over
+90% of the normal component while keeping tangent directions (tangent error below 0.09). Raising
+tg lowers the tangent error but raises the normal gain toward 1, that is, JR →ID, as Proposition 4
+predicts. The effect is strong at D = 128, and at D = 512 filtering is largely lost under the fixed
+training budget (normal gain 0.84–0.97), where the flow also fits worst. The retraction closes
+the gap between predicted and true improvement. The critic predicts an improvement for every
+update. Raw ascent, however, turns a predicted objective of 1.50 into a true objective of −16.8;
+filtering narrows this gap, but filter-only still turns 0.68 into −0.58. For both retracted updates,
+predicted and true objectives differ by at most 0.07 (Figure 4c). RetraQ attains the highest true
+objective and stays closest to the manifold. Its refined actions are 2.6× closer to the manifold than
+those of Raw+R and 36× closer than those of raw ascent (Figure 4d), so with the retraction held
+fixed, the filter further reduces the distance to the manifold.
+5.3
+POLICY IMPROVEMENT IN SIMULATION
+On LIBERO, actors start from BC and train online with a frozen geometry reference (Table 1).
+RetraQ improves BC on every suite and attains the highest mean success, 11–15 points above
+BC and 5.5–7.8 points above the strongest baseline on each suite (Q-VGM on Spatial and Goal,
+QAM on Object), with three seeds per arm. The retraction carries most of the gain, and filtering
+adds to it. Without the retraction, filter-only trails RetraQ by 8.6–14.6 points; adding the retraction
+7
+
+
+Table 1: Final online success (%) on LIBERO, mean ± standard deviation over three actor seeds;
+actors train online from BC, and baselines are our implementations. Best in bold.
+Method
+Spatial (6 tasks)
+Goal (10 tasks)
+Object (10 tasks)
+BC
+63.3
+69.0
+55.3
+AWR
+64.8 ± 0.6
+71.9 ± 3.3
+58.4 ± 0.7
+FlowDPG
+60.4 ± 3.6
+68.1 ± 3.2
+49.3 ± 8.0
+Q-VGM
+70.6 ± 0.6
+73.6 ± 0.4
+59.9 ± 2.0
+QAM
+61.5 ± 2.7
+73.1 ± 0.7
+60.9 ± 0.7
+Self-distillation
+35.7 ± 12.9
+59.6 ± 11.9
+42.2 ± 5.3
+Raw ascent
+59.3 ± 7.3
+67.9 ± 5.8
+56.6 ± 6.4
+Filter-only
+63.5 ± 10.1
+70.9 ± 5.6
+57.8 ± 6.0
+Raw+R
+75.4 ± 1.7
+79.4 ± 1.4
+62.1 ± 6.7
+RetraQ
+78.1 ± 4.2
+81.3 ± 3.7
+66.4 ± 5.2
+(a)
+3 s
+15 s
+27 s
+33 s
+Offline
+distillation
+Test-time
+(map only)
+Test-time
+(Critic 1)
+Test-time
+(Critic 2)
+0
+20
+40
+60
+80
+100
+Success (%)
+n/a
+BC
+(b)
+Without online interaction
+0
+28.3
+60.0
+58.3
+58.3
+0
+63.3
+73.3 76.7
+56.7 58.3
+66.7 66.7
+73.3
+QGF
+Q-VGM
+FlowDPG
+Map-only R(a)
+Raw+R
+RetraQ
+0
+0.5
+1.0
+Online training time (h)
+60
+70
+80
+90
+100
+warm-up end
+98.3
+100.0
+(c)
+Online learning
+RetraQ
+Q-VGM
+DSRL
+QGF
+FlowDPG
+Figure 5: Real-robot plug insertion. (a) A successful rollout of the online RetraQ policy. (b) With-
+out online interaction: offline distillation and test-time guidance of the frozen BC policy, now in-
+cluding map-only R(a) (no critic step; one shared entry) and Raw+R under both fork critics. n/a:
+not applicable. (c) Offline-to-online learning from a shared BC policy and critic warm-up.
+to raw ascent (Raw+R) recovers 5.6–16.1 points, and filtering adds another 1.9–4.3 points on every
+suite, consistent in sign but within the variation across three seeds. Self-distillation falls below BC,
+so refitting the actor alone does not explain the improvement; Appendix D.7 argues that behavior
+regularization does not explain it either.
+What the filter changes differs across tasks. On OGBench cube-single, the filtered gradient stays
+almost parallel to the raw one (median cosine 0.99 throughout training) at 0.42–0.48 of its norm.
+Since the step is calibrated to a fixed displacement, the filter then mainly rescales the step, and
+RetraQ and Raw+R both approach the ceiling (98.8% and 99.0%). On RoboMimic Can, the filter
+also rotates the gradient (cosine 0.67–0.71), and RetraQ reaches the highest held-out success, 70.3%,
+against 53.0% for BC, 69.0% for Q-VGM, and 67.0% for Raw+R (paired 95% interval for RetraQ
+minus Raw+R: [−2.0, 8.7] points). An exploratory Can study that varies the critic’s training set,
+with rounds selected on the evaluation episodes, suggests that RetraQ benefits more from a stronger
+critic (Appendix D.5).
+8
+
+
+5.4
+REAL-ROBOT GUIDANCE AND ONLINE IMPROVEMENT
+We evaluate phone-charging plug insertion on an AgiBot G02 dual-arm robot with a behavior-cloned
+π0.5 policy that succeeds in 55% of trials; every evaluation uses 60 trials (Appendix D.8).
+Test-time guidance. Without any parameter update, RetraQ raises success to 76.7% and 73.3% with
+two fork critics, linear and nonlinear in the action deviation, each trained on 270 forked rollouts.
+All critic-guided methods take steps of the same median size, so they differ only in direction and
+destination; the best baseline, FlowDPG, reaches 63.3% and 66.7%, and Q-VGM falls to 0% with
+the linear critic (Figure 5b). With 60 trials per arm, RetraQ’s gain over BC is significant with Critic 1
+(Fisher’s exact test, p = 0.02; p = 0.06 with Critic 2), whereas its margin over FlowDPG is not (p ≥
+0.16). The additional component controls use the same frozen BC policy, fork-state detector, and
+trial protocol. Map-only reaches 58.3%, compared with 55.0% for BC. Raw+R reaches 73.3% and
+66.7% under the two critics, versus RetraQ’s 75.0%. These results support a contribution from the
+critic step beyond applying the map alone. Retraction recovers much of the observed improvement,
+while filtering adds further gains under the two critics.
+Offline distillation. Distilling a fixed set of refined targets under one shared, large displacement
+budget separates the methods further. Q-VGM targets drive success to 0%, with the policy repeatedly
+hitting the table, and FlowDPG targets to 28.3%, with frequent misaligned insertions, whereas the
+RetraQ-distilled policy reaches 60.0%, on par with BC (p = 0.71).
+Offline-to-online learning. All methods start from the same BC policy and warmed-up IQL critic,
+and then train their own critics under the same interaction budget; results are means over three
+training runs per method, each checkpoint evaluated with 60 trials per run. RetraQ reaches the
+highest success at every checkpoint (Figure 5c): 98.3% after 30 minutes and 100% after one hour,
+against at most 95.0% and 93.3% for the baselines. The DSRL baseline reaches 86.67% after 30
+minutes and 93.33% after one hour under the same evaluation protocol.
+6
+RELATED WORK
+Critic-guided improvement of generative policies.
+A learned critic can improve a diffusion or
+flow policy through its values alone (Peng et al., 2019; Kostrikov et al., 2022; Zhang et al., 2025),
+by backpropagating ∇aQ through the generation process (Wang et al., 2023; Park et al., 2025b; Li
+& Levine, 2026), or by applying ∇aQ locally at one action without differentiating through sam-
+pling (Yang et al., 2023; Shi et al., 2026; Wang et al., 2026; Zhou et al., 2026). The local methods,
+closest to RetraQ, follow the gradient unfiltered and correct the endpoint at most by clipping or
+best-iterate selection, that is, F = ID and C ≈id in Eq. (2). RetraQ instead uses the frozen flow’s
+denoising map as both operators, F = JR and C = R, and so acts on exactly the normal gradient
+component that the data leave undetermined (Section 3). Offline RL counters the same extrapolation
+by constraining the policy or its values (Fujimoto et al., 2019; Kumar et al., 2019); RetraQ constrains
+each update geometrically, with the behavior model already at hand.
+Riemannian optimization through denoising.
+The ideal update of Eq. (3) is Riemannian gradi-
+ent ascent with the projection retraction (Absil & Malick, 2012; Boumal, 2023), and a denoiser’s
+Jacobian is a scaled posterior covariance (Efron, 2011; Manor & Michaeli, 2024). Landing with
+the Score (Kharitenko et al., 2026) combines the two into denoising Riemannian gradient descent
+(DRGD) for a known objective and a pretrained diffusion denoiser. RetraQ shares this filter–step–
+denoise structure but differs in each ingredient: it follows a learned critic, for which filtering is
+motivated by the non-identifiability of normal gradients (Section 3); it obtains R and JR from one
+velocity evaluation of a context-conditioned flow policy by rescaling flow states into Gaussian-
+corrupted actions (Section 4.1); it bounds how errors of a learned velocity and its input derivatives
+enter both operators (Proposition 4); and it uses refined actions as distillation and online-learning
+targets. Manifold-preserving diffusion guidance (He et al., 2024) and latent-noise steering (Wagen-
+maker et al., 2025) are compared in Appendix A.
+9
+
+
+7
+CONCLUSION
+Accurate critic values on behavior data leave gradients normal to the behavior manifold undeter-
+mined. RetraQ uses the pretrained flow to constrain both the direction and the destination of critic-
+guided updates: the Jacobian of its denoising map filters the critic gradient, and the map itself brings
+the updated action back toward the manifold, approximating tangent projection and retraction. In
+our experiments, RetraQ outperforms the evaluated baselines across tested LIBERO suites. On real
+plug insertion, it improves a π0.5 policy at test time and reaches near-perfect success within an
+hour of online training. These results show that a pretrained generative policy provides not only an
+expressive action distribution, but also local geometry for reliable policy improvement.
+Limitations and future work.
+Repeated offline distillation without new interaction is a limita-
+tion: on LIBERO, RetraQ degrades over three refinement rounds more than AWR or FlowDPG
+(Appendix D.4), so its stability advantage holds against raw ascent but not in general. Separating
+errors in the refined targets from errors in fitting them could help stabilize offline improvement. The
+Jacobian–vector product through the frozen flow also adds GPU memory. Our geometric guarantees
+are local and asymptotic, and the learned filter weakens in high-dimensional action spaces; con-
+straining velocity derivatives during training or adapting the guidance level may help. Refinement
+also remains tied to the support of the frozen reference flow; combining RetraQ with exploration or
+carefully updating the reference could broaden the behaviors it can learn.
+AI USE STATEMENT
+In this work, we used generative AI tools (large language model assistants) to assist in creating the
+plotting code for the figures, formatting and checking references. We have not used generative AI
+tools to generate data sets, to collect or label real-robot data, or to translate text. We take responsi-
+bility for the final content of this work.
+REPRODUCIBILITY STATEMENT
+Appendix B states the assumptions of every theoretical result and gives complete proofs. Ap-
+pendix C specifies the operator, step-size calibration, critics, and all three settings, including the full
+offline-to-online algorithm (Algorithm 2) and the hyperparameters on each platform (Table 6). Ap-
+pendix D gives, for each benchmark, the task subsets, seeds, evaluation episodes, checkpoint selec-
+tion, and all recorded arms, as well as the real-robot platform, policy, and trial protocol. Anonymized
+code for the algorithms will be released.
+REFERENCES
+P.-A. Absil and J´erˆome Malick. Projection-like retractions on matrix manifolds. SIAM Journal on
+Optimization, 22(1):135–158, 2012. doi: 10.1137/100802529.
+Kevin Black, Noah Brown, James Darpinian, Karan Dhabalia, Danny Driess, Adnan Esmail,
+Michael Robert Equi, Chelsea Finn, Niccolo Fusai, Manuel Y. Galliker, Dibya Ghosh, Lachy
+Groom, Karol Hausman, Brian Ichter, Szymon Jakubczak, Tim Jones, Liyiming Ke, Devin
+LeBlanc, Sergey Levine, Adrian Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch, Allen Z.
+Ren, Lucy Xiaoyang Shi, Laura Smith, Jost Tobias Springenberg, Kyle Stachowicz, James Tanner,
+Quan Vuong, Homer Walke, Anna Walling, Haohuan Wang, Lili Yu, and Ury Zhilinsky. π0.5: A
+vision-language-action model with open-world generalization. In Proceedings of the 9th Confer-
+ence on Robot Learning, volume 305 of Proceedings of Machine Learning Research, pp. 17–40.
+PMLR, 2025a.
+Kevin Black, Noah Brown, Danny Driess, Adnan Esmail, Michael Robert Equi, Chelsea Finn, Nic-
+colo Fusai, Lachy Groom, Karol Hausman, Brian Ichter, Szymon Jakubczak, Tim Jones, Liyiming
+Ke, Sergey Levine, Adrian Li-Bell, Mohith Mothukuri, Suraj Nair, Karl Pertsch, Lucy Xiaoyang
+Shi, Laura Smith, James Tanner, Quan Vuong, Anna Walling, Haohuan Wang, and Ury Zhilinsky.
+π0: A vision-language-action flow model for general robot control. In Proceedings of Robotics:
+Science and Systems, 2025b. doi: 10.15607/RSS.2025.XXI.010.
+10
+
+
+Nicolas Boumal. An Introduction to Optimization on Smooth Manifolds. Cambridge University
+Press, 2023. doi: 10.1017/9781009166164.
+Pierluca D’Oro and Wojciech Ja´skowski. How to learn a useful critic? Model-based action-gradient-
+estimator policy optimization. In Advances in Neural Information Processing Systems, volume 33,
+pp. 313–324. Curran Associates, Inc., 2020.
+Bradley Efron. Tweedie’s formula and selection bias. Journal of the American Statistical Associa-
+tion, 106(496):1602–1614, 2011. doi: 10.1198/jasa.2011.tm11181.
+Herbert Federer. Curvature measures. Transactions of the American Mathematical Society, 93(3):
+418–491, 1959. doi: 10.1090/S0002-9947-1959-0110078-1. URL https://www.ams.org/
+tran/1959-093-03/S0002-9947-1959-0110078-1/.
+Pete Florence, Corey Lynch, Andy Zeng, Oscar A. Ramirez, Ayzaan Wahid, Laura Downs, Adrian
+Wong, Johnny Lee, Igor Mordatch, and Jonathan Tompson.
+Implicit behavioral cloning.
+In
+Proceedings of the 5th Conference on Robot Learning, volume 164 of Proceedings of Machine
+Learning Research, pp. 158–168. PMLR, 2022.
+Scott Fujimoto, David Meger, and Doina Precup. Off-policy deep reinforcement learning without
+exploration. In Proceedings of the 36th International Conference on Machine Learning, vol-
+ume 97 of Proceedings of Machine Learning Research, pp. 2052–2062. PMLR, 2019.
+Yutong He, Naoki Murata, Chieh-Hsin Lai, Yuhta Takida, Toshimitsu Uesaka, Dongjun Kim, Wei-
+Hsiang Liao, Yuki Mitsufuji, J. Zico Kolter, Ruslan Salakhutdinov, and Stefano Ermon. Manifold
+preserving guided diffusion. In International Conference on Learning Representations, 2024.
+Andrey Kharitenko, Zebang Shen, Riccardo De Santi, Niao He, and Florian D¨orfler. Landing with
+the score: Riemannian optimization through denoising. In International Conference on Learning
+Representations, 2026. URL https://openreview.net/forum?id=xZNoeX0z9f.
+Ilya Kostrikov, Ashvin Nair, and Sergey Levine. Offline reinforcement learning with implicit Q-
+learning. In International Conference on Learning Representations, 2022. URL https://
+openreview.net/forum?id=68n2s9ZJWF8.
+Aviral Kumar, Justin Fu, Matthew Soh, George Tucker, and Sergey Levine. Stabilizing off-policy
+Q-learning via bootstrapping error reduction.
+In Advances in Neural Information Processing
+Systems, volume 32, pp. 11761–11771. Curran Associates, Inc., 2019.
+Qiyang Li and Sergey Levine.
+Q-learning with adjoint matching.
+In International Confer-
+ence on Learning Representations, 2026. URL https://openreview.net/forum?id=
+vd4eNAdtO6.
+Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maximilian Nickel, and Matt Le. Flow matching
+for generative modeling. In International Conference on Learning Representations, 2023. URL
+https://openreview.net/forum?id=PqvMRDCJT9t.
+Bo Liu, Yifeng Zhu, Chongkai Gao, Yihao Feng, Qiang Liu, Yuke Zhu, and Peter Stone. LIBERO:
+Benchmarking knowledge transfer for lifelong robot learning. In Advances in Neural Information
+Processing Systems, volume 36, pp. 44776–44791. Curran Associates, Inc., 2023a. doi: 10.52202/
+075280-1939.
+Xingchao Liu, Chengyue Gong, and Qiang Liu. Flow straight and fast: Learning to generate and
+transfer data with rectified flow. In International Conference on Learning Representations, 2023b.
+URL https://openreview.net/forum?id=XVjTT1nw5z.
+Jianlan Luo, Charles Xu, Jeffrey Wu, and Sergey Levine. Precise and dexterous robotic manipulation
+via human-in-the-loop reinforcement learning. Science Robotics, 10(105):eads5033, 2025. doi:
+10.1126/scirobotics.ads5033.
+Ajay Mandlekar, Danfei Xu, Josiah Wong, Soroush Nasiriany, Chen Wang, Rohun Kulkarni, Li Fei-
+Fei, Silvio Savarese, Yuke Zhu, and Roberto Mart´ın-Mart´ın. What matters in learning from offline
+human demonstrations for robot manipulation. In Proceedings of the 5th Conference on Robot
+Learning, volume 164 of Proceedings of Machine Learning Research, pp. 1678–1690. PMLR,
+2022.
+11
+
+
+Hila Manor and Tomer Michaeli. On the posterior distribution in denoising: Application to un-
+certainty quantification. In International Conference on Learning Representations, 2024. URL
+https://openreview.net/forum?id=adSGeugiuj.
+NVIDIA, Johan Bjorck, Fernando Casta˜neda, Nikita Cherniadev, Xingye Da, Runyu Ding, Linxi
+Fan, Yu Fang, Dieter Fox, Fengyuan Hu, Spencer Huang, et al. GR00T N1: An open foundation
+model for generalist humanoid robots. arXiv preprint arXiv:2503.14734, 2025.
+Seohong Park, Kevin Frans, Benjamin Eysenbach, and Sergey Levine. OGBench: Benchmarking
+offline goal-conditioned RL. In International Conference on Learning Representations, 2025a.
+URL https://openreview.net/forum?id=M992mjgKzI.
+Seohong Park, Qiyang Li, and Sergey Levine. Flow Q-learning. In Proceedings of the 42nd In-
+ternational Conference on Machine Learning, volume 267 of Proceedings of Machine Learning
+Research, pp. 48104–48127. PMLR, 2025b.
+Xue Bin Peng, Aviral Kumar, Grace Zhang, and Sergey Levine. Advantage-weighted regression:
+Simple and scalable off-policy reinforcement learning. arXiv preprint arXiv:1910.00177, 2019.
+Physical Intelligence, Ali Amin, Raichelle Aniceto, Ashwin Balakrishna, Kevin Black, Ken Conley,
+Grace Connors, James Darpinian, Karan Dhabalia, Jared DiCarlo, et al. π∗
+0.6: A VLA that learns
+from experience. arXiv preprint arXiv:2511.14759, 2025.
+Michael Psenka, Alejandro Escontrela, Pieter Abbeel, and Yi Ma.
+Learning a diffusion model
+policy from rewards via Q-score matching. In Proceedings of the 41st International Conference
+on Machine Learning, volume 235 of Proceedings of Machine Learning Research, pp. 41163–
+41182. PMLR, 2024.
+Nur Muhammad Mahi Shafiullah, Zichen Jeff Cui, Ariuntuya Altanzaya, and Lerrel Pinto. Be-
+havior transformers:
+Cloning k modes with one stone.
+In Advances in Neural Informa-
+tion Processing Systems, volume 35, pp. 22955–22968. Curran Associates, Inc., 2022.
+doi:
+10.52202/068431-1668.
+Kexin Shi, Junyao Shi, Poorvi Hebbar, Zhuolun Zhao, Tarun Amarnath, Yifan Su, Shikhar Bahl, and
+Deepak Pathak. FlowDPG: Deterministic policy gradient on flow matching policies for real-world
+manipulation. arXiv preprint arXiv:2606.22303, 2026.
+David Silver, Guy Lever, Nicolas Heess, Thomas Degris, Daan Wierstra, and Martin Riedmiller.
+Deterministic policy gradient algorithms. In Proceedings of the 31st International Conference
+on Machine Learning, volume 32 of Proceedings of Machine Learning Research, pp. 387–395.
+PMLR, 2014.
+Andrew Wagenmaker, Mitsuhiko Nakamoto, Yunchu Zhang, Seohong Park, Waleed Yagoub,
+Anusha Nagabandi, Abhishek Gupta, and Sergey Levine. Steering your diffusion policy with
+latent space reinforcement learning. In Proceedings of the 9th Conference on Robot Learning,
+volume 305 of Proceedings of Machine Learning Research, pp. 258–282, 2025.
+Zhendong Wang, Jonathan J. Hunt, and Mingyuan Zhou. Diffusion policies as an expressive policy
+class for offline reinforcement learning. In International Conference on Learning Representa-
+tions, 2023. URL https://openreview.net/forum?id=AHvFDPi-FA.
+Ziqian Wang, Jiayu Sun, Xingjian Mao, Minqian Wang, and Yao Mu. Q-VGM: Q-guided value-
+gradient matching for flow-matching VLA policies. arXiv preprint arXiv:2606.08015v1, 2026.
+URL https://arxiv.org/abs/2606.08015v1.
+Long Yang, Zhixiong Huang, Fenghao Lei, Yucun Zhong, Yiming Yang, Cong Fang, Shiting Wen,
+Binbin Zhou, and Zhouchen Lin. Policy representation via diffusion probability model for rein-
+forcement learning. arXiv preprint arXiv:2305.13122, 2023.
+Shiyuan Zhang, Weitong Zhang, and Quanquan Gu. Energy-weighted flow matching for offline
+reinforcement learning. In International Conference on Learning Representations, 2025. URL
+https://openreview.net/forum?id=HA0oLUvuGI.
+12
+
+
+Zhiyuan Zhou, Andy Peng, Charles Xu, Qiyang Li, Tobias Springenberg, Kevin Frans, and Sergey
+Levine. Test-time gradient guidance of flow policies in reinforcement learning. arXiv preprint
+arXiv:2606.11087, 2026.
+A
+EXTENDED RELATED WORK
+This appendix extends Section 6. We relate RetraQ to prior work through the template of Eq. (2),
+a+ = C
+ a + ηF(a)g(a)
+
+with g = ∇aQ: Appendix A.1 covers critic-guided improvement of
+diffusion and flow policies, and Appendix A.2 covers the Riemannian-optimization view of the
+direction transform F and the endpoint correction C.
+A.1
+CRITIC-GUIDED IMPROVEMENT OF FLOW POLICIES
+Other uses of the critic.
+Value-based methods use the critic only through its values, for example
+by advantage-weighted regression (Peng et al., 2019; Kostrikov et al., 2022) or by weighting the
+flow-matching loss with exp(βQ) (Zhang et al., 2025); they never differentiate Q with respect to
+the action. Pathwise methods backpropagate ∇aQ through the policy’s generation process, either
+through the full sampling chain (Wang et al., 2023), a distilled one-step actor (Park et al., 2025b), or
+an adjoint of the behavior field (Li & Levine, 2026). Our experiments include AWR from the first
+group and QAM from the second. Latent-steering methods such as DSRL (Wagenmaker et al., 2025)
+leave the policy weights fixed and instead run RL over the input noise of the generative policy; they
+change which samples the policy produces rather than refining a given action with the critic gradient,
+and are complementary to RetraQ.
+Local critic-gradient guidance.
+The methods closest to RetraQ apply g = ∇aQ at a single action
+without differentiating through the sampling process (Table 2). DIPO fits the policy to raw-ascent
+targets a + ηg (Yang et al., 2023). FlowDPG and Q-VGM evaluate g at the one-step clean-action
+estimate Dt(s, xt) of Eq. (1) and regress the velocity toward the ascended action, with a step scaled
+to the velocity norm (Shi et al., 2026) or with several ascent steps that are clipped to the action range
+and keep the highest-valued iterate (Wang et al., 2026). QGF adds the gradient at Dt to the velocity
+during test-time sampling, replacing the transposed Jacobian required by the chain rule with the
+identity, which it reports to outperform the full Jacobian (Zhou et al., 2026). In all of these, F is the
+identity up to a scalar or clipping, and C is at most coordinate clipping or a value-based acceptance
+rule; Dt only locates where the critic is evaluated. RetraQ instead uses the frozen flow’s map as
+the operators themselves, F = JR and C = R, which approximate tangent filtering and retraction
+onto the behavior manifold (Section 4.1). Section 5 compares our implementations of FlowDPG, Q-
+VGM, and, on the robot, QGF; because the methods also differ in regularization and data collection,
+these comparisons evaluate complete procedures rather than the operators alone.
+Table 2: Local critic-gradient methods in the template of Eq. (2), a+ = C(a + ηFg), as described
+in the cited papers. Dt(s, xt) is the one-step clean-action estimate of Eq. (1) at the flow state xt; id
+denotes no endpoint correction. The last three rows are the operator variants of Section 5.1. †QGF
+adds its guidance term to the velocity at xt during sampling.
+Method
+g evaluated at
+Direction F
+Endpoint C
+DIPO
+replay action
+ID
+id
+FlowDPG
+Dt(s, xt)
+ID, step scaled to velocity norm
+id
+Q-VGM
+Dt(s, xt)
+ID, gradient clipped
+action-range clip, best-Q iterate
+QGF†
+Dt(s, xt)
+ID in place of J⊤
+id
+Raw ascent
+clean action a
+ID
+id
+Raw+R
+clean action a
+ID
+R
+RetraQ
+clean action a
+JR(a)
+R
+A.2
+RIEMANNIAN OPTIMIZATION THROUGH DENOISING
+Retraction and denoising.
+Eq. (3) is one step of Riemannian gradient ascent with the metric-
+projection retraction (Absil & Malick, 2012; Boumal, 2023). On the manifold, the Jacobian of Π is
+13
+
+
+PT (Boumal, 2023, Sec. 5.12), so a single map R ≈Π can supply both C = R and F = JR. The
+flow’s denoising map is such a map. By Tweedie’s formula and its second-order form (Efron, 2011;
+Manor & Michaeli, 2024), it is a posterior mean whose Jacobian is the scaled posterior covariance
+(Eq. (5)); near a data manifold, these approach Π and its Jacobian (Kharitenko et al., 2026), as stated
+in Eq. (6).
+Manifold-preserving guidance.
+Training-free guidance of diffusion models also uses the mani-
+fold hypothesis: MPGD (He et al., 2024) applies the guidance gradient to the clean-sample estimate
+and keeps the guided sample on the data manifold, for example with a pretrained autoencoder. These
+methods steer the generation of a sample toward a known guidance objective. RetraQ instead refines
+a completed action with a learned critic, motivates filtering by the non-identifiability of the critic’s
+normal gradients, obtains both operators from the frozen policy itself without an auxiliary model,
+and uses the refined actions as policy-improvement targets.
+Denoising Riemannian gradient descent.
+The closest predecessor of RetraQ’s update is Landing
+with the Score (Kharitenko et al., 2026), whose Denoising Riemannian Gradient Descent (DRGD)
+minimizes a known objective f over a data manifold by xk+1 = v
+ xk −γk v′(xk)∇f(xk)
+
+, with
+v a pretrained diffusion denoiser. RetraQ’s update in Eq. (7) shares this filter–step–denoise struc-
+ture, and we view DRGD as its closest algorithmic predecessor. The two methods, however, address
+different problems, and RetraQ changes how each ingredient is obtained and justified. First, DRGD
+minimizes a known objective f, whose full gradient is meaningful everywhere, and uses the de-
+noiser for feasibility. RetraQ follows a learned critic whose values are constrained only on behavior
+data; Section 3 shows that its normal gradient is then not identified, which gives filtering a statisti-
+cal rather than purely geometric role, and the local guarantee (Proposition 2) is stated for the true
+value Qπ under on-manifold agreement only. Second, RetraQ obtains both operators from a flow-
+matching policy rather than a score or diffusion denoiser. Rescaling the interpolant as xt/t = a+σtz
+turns an action into a Gaussian-corrupted observation at level σtg, so one velocity evaluation of the
+context-conditioned flow gives R and one JVP gives JRg (Eq. (4)), with no separate score network,
+noise-schedule conversion, or per-context geometry model. Third, DRGD’s guarantees assume a
+uniformly accurate denoiser and Jacobian. For a learned flow, Proposition 4 bounds how errors of
+the velocity field and of its input derivatives enter R and JR, and Section 5.2 measures how the guid-
+ance level and action dimension trade tangent accuracy against normal suppression. Fourth, RetraQ
+embeds the update in policy improvement: refined actions are stop-gradient targets for anchored
+distillation and offline-to-online learning with a frozen geometry reference, the step is calibrated to
+a target displacement, and fork critics supply action-gradient supervision on the robot.
+B
+THEORETICAL RESULTS
+This appendix collects the results behind Sections 3 and 4.1. Section B.1 shows what critic values
+on the behavior manifold determine; Section B.2 shows that the ideal geometric update improves
+the true action value; and Section B.3, the main result of this appendix, shows that the denoising
+map of a flow approximates the two ideal operators. Standard facts from Riemannian optimization
+are cited rather than re-derived (Boumal, 2023).
+Setting.
+Fix a context s and an action a on a smooth embedded manifold M = Ms ⊂RD. We
+omit s from the critics. All statements are local to a and use the Euclidean metric in the normalized
+action coordinates of the flow. Let PT (a) and PN(a) be the tangent and normal orthogonal projec-
+tors. Choose a sufficiently small neighborhood U of a where the nearest-point projection Π = Πs
+is single-valued and smooth. Then DΠ(a) = PT (a) (Boumal, 2023). Here D denotes the derivative
+of a map. Figure 2 illustrates the two geometric issues discussed below.
+B.1
+WHAT CRITIC VALUES ON THE MANIFOLD DETERMINE
+Proposition 1 (Tangential agreement and normal-gradient freedom). Let Q1 be continuously differ-
+entiable on U.
+(i) If a continuously differentiable critic Q2 agrees with Q1 on M ∩U, then
+PT (a)∇Q1(a) = PT (a)∇Q2(a).
+(10)
+14
+
+
+(ii) For every n ∈NaM, there exists a continuously differentiable Q2 on U that agrees with
+Q1 on M ∩U and satisfies
+∇Q2(a) = ∇Q1(a) + n.
+(11)
+Moreover, it can be chosen so that, for every x ∈U,
+|Q2(x) −Q1(x)| ≤∥n∥2 dist(x, M).
+(12)
+Proof. For part (i), take any ξ ∈TaM. There is a smooth curve c on M with c(0) = a and
+c′(0) = ξ. For a sufficiently short segment, this curve lies in U, where Q2(c(t)) −Q1(c(t)) = 0.
+Differentiating at t = 0 gives
+ξ⊤ ∇Q2(a) −∇Q1(a)
+
+= 0.
+The gradient difference is orthogonal to every tangent vector, proving Eq. (10).
+For part (ii), define
+hn(x) := n⊤ x −Π(x)
+
+,
+Q2(x) := Q1(x) + hn(x).
+On M ∩U, Π(x) = x, so hn = 0. At a,
+∇hn(a) =
+ ID −DΠ(a)
+⊤n =
+ ID −PT (a)
+
+n = n.
+Finally, the Cauchy–Schwarz inequality and the nearest-point property give
+|hn(x)| ≤∥n∥2 ∥x −Π(x)∥2 = ∥n∥2 dist(x, M).
+These identities establish both the gradient change and the value bound.
+The proposition assumes exact agreement throughout a local manifold patch. It identifies the tan-
+gential derivative of that shared restriction, without asserting that the shared values equal the true
+action value. Agreement on finitely many samples, or a small value-fitting error, does not by itself
+guarantee accurate tangential derivatives.
+Data in a thin neighborhood.
+Let Sδ ⊂U be a set of data actions satisfying dist(x, M) ≤
+δ for every x ∈Sδ, where δ > 0. Let ϵ > 0 be an allowed discrepancy between the values
+predicted by two critics on these actions. For any n ∈NaM with ∥n∥2 ≤ϵ/δ, the construction in
+Proposition 1(ii) gives
+sup
+x∈Sδ
+|Q2(x) −Q1(x)| ≤δ∥n∥2 ≤ϵ,
+∇Q2(a) −∇Q1(a) = n.
+(13)
+Thus, a normal-gradient change of size ϵ/δ is compatible with a value discrepancy of at most ϵ on
+all these data. For a fixed value tolerance, this construction permits larger gradient changes as the
+data become more concentrated around the manifold.
+Here ϵ measures the difference between two critics, rather than either critic’s error against a target.
+If Q1 fits target values y(x) with uniform error at most ϵ0 on Sδ, the triangle inequality gives
+sup
+x∈Sδ
+|Q2(x) −y(x)| ≤ϵ0 + ϵ.
+In particular, if Q1 fits these targets exactly, Q2 fits them to accuracy ϵ while allowing the stated
+normal-gradient change.
+This is a constructive ambiguity result. It does not upper-bound all possible normal-gradient errors
+by ϵ/δ; such a bound would require additional assumptions controlling derivatives.
+B.2
+LOCAL IMPROVEMENT BY THE GEOMETRIC UPDATE
+Two standard facts connect the update of Eq. (3) to Riemannian optimization under the induced
+Euclidean metric (Boumal, 2023). First, gT = PT (a)∇Q(a) is the Riemannian gradient of the
+restriction Q|M, so the normalized filtered gradient is the unit tangent direction of steepest initial
+increase of Q along M. Second, Retra(ξ) := Π(a + ξ) is a local retraction: Retra(0) = a and
+D Retra(0)[ξ] = ξ for tangent ξ, because DΠ(a) = PT (a). The following statement specifies
+when critic ascent along this retraction also improves the true action value.
+15
+
+
+Proposition 2 (Local action-value improvement). Let π be a fixed continuation policy, and let Qπ
+denote its true action-value function at the fixed context. Suppose Q and Qπ are continuously dif-
+ferentiable near a ∈M and agree on a local manifold patch containing a. For gT = PT (a)∇Q(a)
+and any local retraction at a,
+d
+dη Qπ(Retra(ηgT ))
+
+η=0
+= ∥gT ∥2
+2.
+(14)
+If gT̸ = 0, then Qπ(Retra(ηgT )) > Qπ(a) for all sufficiently small η > 0.
+Proof. Proposition 1(i) gives PT (a)∇Qπ(a) = gT . By the chain rule and the retraction property,
+d
+dη Qπ(Retra(ηgT ))
+
+η=0
+= ∇Qπ(a)⊤gT = ∥gT ∥2
+2.
+A positive derivative at zero implies the stated strict increase for all sufficiently small positive step
+sizes.
+Proposition 2 assumes exact critic values on a manifold patch and exact geometric operators, and
+concerns one context under a fixed continuation policy. A learned filter can leave a residual normal
+component, so the stepped action need not lie in the domain of a retraction; its endpoint can still be
+corrected by Π as long as it stays in a tube where Π is single-valued. Section B.3 shows how the
+learned denoising map approximates both operators on such a tube.
+B.3
+FLOW-BASED APPROXIMATION OF THE GEOMETRIC OPERATORS
+This section states and proves the two results that Section 4.1 uses to connect the denoising map
+R of Eq. (4) to the ideal operators PT and Πs of Section 3. Proposition 3 concerns the map Ropt
+defined by the population-optimal velocity; Proposition 4 quantifies the additional error of a learned
+velocity. As above, the context is fixed and omitted, and µ = µ(· | s). Norms of matrices are
+operator norms.
+Assumptions.
+(A1) M ⊂RD is a compact k-dimensional embedded C4 submanifold without boundary, with
+positive reach τM (Federer, 1959).
+(A2) µ is supported on M and has a density p ∈C2(M) with respect to the k-dimensional
+volume measure of M, and p > 0 on M.
+Fix 0 < r < τM and the closed tube Ur := {a : dist(a, M) ≤r}. On Ur, the nearest-point
+projection Π is single-valued and C3 (Federer, 1959), and its derivative at a = Π(a) + d ν, with
+d = dist(a, M) and ν a unit normal vector at Π(a), is
+DΠ(a) =
+ IT −d Sν
+−1PT
+ Π(a)
+
+,
+(15)
+where IT is the identity on the tangent space at Π(a) and Sν is the shape operator in direction ν, the
+self-adjoint map on that space defined by ⟨Sνξ, ζ⟩= ⟨II(ξ, ζ), ν⟩, with II the normal-valued second
+fundamental form; IT −dSν is invertible because d < τM. On M, d = 0 and DΠ = PT (Boumal,
+2023).
+The ideal map is a Gaussian posterior mean.
+As in Section 4.1, write σ = σg = (1 −tg)/tg,
+and let A ∼µ and Z ∼N(0, ID) be independent. Then Ropt(a) = E[A | A + σZ = a], and
+differentiating this Gaussian posterior mean in a gives Jopt
+R (a) = σ−2 Cov[A | A + σZ = a]
+(second-order Tweedie identity (Efron, 2011; Manor & Michaeli, 2024)). The posterior of A given
+the observation a is the probability measure on M
+ρa(dm) ∝p(m) exp
+
+−∥a −m∥2
+2
+2σ2
+
+volM(dm),
+(16)
+so Ropt(a) and σ2Jopt
+R (a) are the mean and covariance of ρa.
+16
+
+
+Proposition 3 (Local geometry of the ideal denoising map). Under (A1)–(A2), there exist σ0 > 0
+and C < ∞, depending on M, p, and r, such that for all σ ∈(0, σ0] and all a ∈Ur,
+Ropt(a) −Π(a)
+
+2 ≤Cσ2,
+Jopt
+R (a) −DΠ(a)
+ ≤Cσ2.
+(17)
+In particular, Jopt
+R (a) = PT (a) + O(σ2) for a ∈M, which is Eq. (6).
+Proof. Fix a ∈Ur, let m0 = Π(a), and write a = m0 + dν as above.
+Step 1: localization. Let ϕ(m) :=
+1
+2∥a −m∥2
+2 −1
+2d2 ≥0 on M. Because m0 is the unique
+minimizer of ϕ and Ur and M are compact, for every ε > 0 there is δ(ε) > 0, independent of
+a ∈Ur, such that ϕ(m) ≥δ(ε) whenever ∥m −m0∥2 ≥ε. The mass that ρa assigns to this region
+is therefore at most c σ−ke−δ(ε)/σ2, since the normalizing constant of Eq. (16) is at least of order
+σke−d2/(2σ2). The same bound, multiplied by diam(M)2, controls the contribution of this region
+to the mean and covariance. These terms are o(σm) for every m and can be neglected.
+Step 2: chart. By compactness of M, ε can be chosen, independently of m0, so that M ∩{∥m −
+m0∥2 < ε} is a graph over the tangent space at m0. We parametrize M near m0 as m(u) =
+m0 + Eu + 1
+2II(u, u) + O(∥u∥3), where E ∈RD×k is an orthonormal basis of the tangent space
+at m0, and u ∈Rk. Then
+ϕ(m(u)) = 1
+2u⊤Hu + ϕ3(u) + O(∥u∥4),
+H = Ik −d E⊤SνE,
+with ϕ3 a cubic form; there is no linear term because a −m0 is normal.
+H is positive
+definite, uniformly over Ur, because d ≤r < τM.
+The density of u is proportional to
+q(u) exp(−ϕ(m(u))/σ2), where q(u) = p(m(u))
+p
+det g(u) is C2 and positive, with g the metric
+in the chart.
+Step 3:
+Laplace expansion.
+Substitute u
+=
+σw.
+The density of w is proportional to
+exp(−1
+2w⊤Hw)
+ 1 + σ ℓ(w) + O(σ2(1 + ∥w∥6))
+
+, where ℓ(w) = ∇log q(0)⊤w −ϕ3(w) is
+an odd polynomial. Every term of order σ in the moments of w is a Gaussian moment of odd total
+degree and vanishes. Hence E[w] = O(σ), E[ww⊤] = H−1 +O(σ2), and E[w ⊗w ⊗w] = O(σ),
+uniformly over Ur because the constants depend continuously on a through H, ϕ3, and q on a
+compact set.
+Step 4: mean and covariance. Returning to u = σw, E[u] = O(σ2) and E[∥u∥2] = O(σ2), so
+Ropt(a) = m0 + E E[u] + 1
+2E[II(u, u)] + O(σ3) = Π(a) + O(σ2).
+For the covariance, Cov[m] = E Cov[u]E⊤+ O(σ4): the cross terms between Eu and 1
+2II(u, u)
+involve third moments of u, which are σ3 · O(σ), and the remaining terms are of fourth order in u.
+Since Cov[u] = σ2 H−1 + O(σ2)
+
+,
+Jopt
+R (a) = σ−2 Cov[m] = EH−1E⊤+ O(σ2).
+Finally, EH−1E⊤= (IT −dSν)−1PT (m0) = DΠ(a) by Eq. (15). Both bounds are uniform over
+Ur by Steps 1 and 3.
+What the proposition does and does not provide.
+Proposition 3 is an asymptotic statement as
+σ →0 for a behavior distribution supported exactly on a manifold with positive reach. Its constant
+C grows with the curvature of M, the variation of log p, and the proximity of r to the reach; it gives
+no numerical error at the operating point σg ≈0.11. The result does not apply when two parts of
+the support lie within a distance comparable to σ, for example nearby action modes, because the
+reach is then small. The manifold is also assumed to have no boundary; near the boundary of a
+manifold patch, the posterior is truncated on one side, and its mean is shifted inward by O(σ) rather
+than O(σ2). Off the manifold, the Jacobian approximates DΠ, which rescales tangent directions by
+(IT −dSν)−1 and annihilates normal ones; it equals PT only on M.
+Proposition 4 (Error of the learned denoising map). Let v¯θ be any velocity field that is differen-
+tiable in x, let v⋆be the population-optimal velocity of Section 2, and write e(x) := v¯θ(s, x, tg) −
+v⋆(s, x, tg). For every action a,
+R(a) −Ropt(a) = (1 −tg) e(tga),
+(18)
+JR(a) −Jopt
+R (a) = tg(1 −tg) ∂xe(tga).
+(19)
+17
+
+
+Consequently, under the assumptions of Proposition 3, for a ∈Ur and σg ≤σ0,
+∥R(a)−Π(a)∥2 ≤Cσ2
+g+(1−tg)∥e(tga)∥2,
+∥JR(a)−DΠ(a)∥≤Cσ2
+g+tg(1−tg)∥∂xe(tga)∥.
+(20)
+Moreover, if ∥∂xv¯θ(s, x, tg)∥≤L for all x, then ∥JR(a) −tgID∥≤tg(1 −tg)L for every a.
+Proof. By Eq. (4), R(a) = tga + (1 −tg)v¯θ(s, tga, tg), and Ropt is the same expression with v⋆.
+Subtracting gives Eq. (18). Differentiating in a, with the factor tg from the input scaling (Eq. (21)),
+gives Eq. (19). The bounds of Eq. (20) follow from the triangle inequality and Proposition 3. For
+the last statement, JR(a) −tgID = tg(1 −tg) ∂xv¯θ(s, tga, tg).
+Consequences for the guidance level.
+Eq. (19) shows that the filter inherits the error in the input
+derivative of the velocity, not only the error in its value. Flow-matching regression controls the value
+error in mean square under the noisy marginal, but not its derivative, so a small regression loss does
+not by itself make JR an accurate tangent filter. The normal gain measured in Section 5.2 is a direct
+diagnostic of the combined error of Eq. (20) on normal inputs. The last statement of Proposition 4
+formalizes the limit tg →1 discussed in Section 4.1: for any velocity with input derivatives bounded
+by L, JR →ID, the unfiltered direction of raw critic ascent, even though Jopt
+R
+→PT on M by
+Proposition 3. The two propositions thus bound the two sides of the trade-off in the choice of tg
+(Appendix C.1): the Cσ2
+g term favors large tg, whereas a bounded learned derivative forces JR
+toward tgID as tg →1.
+C
+IMPLEMENTATION DETAILS OF RETRAQ
+This appendix gives the details that Section 4 omits: how the operator is computed and calibrated
+(C.1), the critics (C.2), how the three settings use refined actions, including the full offline-to-online
+algorithm (C.3), and the hyperparameters (Table 6).
+Conventions.
+Flow time follows Section 2, with t = 1 at the data. The π0.5 code base uses the
+reversed time t′ = 1 −t, so its configuration value t′
+g = 0.1 is the same operating point as tg = 0.9
+here (σg ≈0.11). Real robot refers to phone-charging plug insertion on an AgiBot G02 dual-arm
+robot with three cameras (head and both wrists; Section 5.4). Displacements are Euclidean norms
+of whole action chunks in the flow’s normalized action coordinates.
+C.1
+THE OPERATOR IN PRACTICE
+Cost.
+We never form the D × D matrix JR. One Jacobian–vector product through R at a with
+tangent g, computed by forward-mode automatic differentiation, returns both R(s, a) and eg = JRg
+at a small constant multiple of the cost of one forward pass. An update therefore costs one critic
+gradient, one JVP, and one further forward pass of R at a + ηeg. We use M = 1 refinement step on
+all platforms.
+Guidance level.
+For 0 < t < 1 write Rt(s, a) := D¯θ
+t (s, ta) = ta + (1 −t)v¯θ(s, ta, t), so that
+R = Rtg in Eq. (4). Its action-input Jacobian is
+Jt(s, a) := ∂aRt(s, a) = tID + t(1 −t) ∂xv¯θ(s, ta, t).
+(21)
+The factor t in the second term comes from the input scaling; the JVP includes it. The level tg trades
+two errors (Propositions 3 and 4): a large tg makes the O(σ2
+g) terms small but drives a learned JR
+toward tgID, and a small tg lets the posterior average across curvature and nearby action modes,
+which blurs both R and JR. We use tg = 0.9 on all platforms. This point was fixed from operator
+diagnostics on OGBench and inherited by the other platforms; it was not tuned on task success, and
+we ran no tg sweep on the robot.
+Step-size calibration.
+The scale of eg varies with the critic and the local geometry, so we fix the
+displacement rather than η. On a calibration batch {(sj, a(0)
+j )}B
+j=1, with first-step filtered gradients
+18
+
+
+Table 3: Critics used by RetraQ. TTG: test-time guidance; MC: Monte Carlo; TD: temporal dif-
+ference. FQL-style twin-Q TD evaluates the bootstrap target at an action of the current actor.
+Platform and setting
+Critic
+Training data and targets
+Real robot, TTG
+fork critic: Critic 1 (linear), Critic 2
+(nonlinear)
+270 forked rollouts; binary success
+Real robot, offline distill.
+fork critic (Critic 1)
+same
+Real robot, offline-to-online
+IQL, twin Q and V , Eq. (27)
+online replay; terminal success
+LIBERO, offline
+chunk critic, MC
+forked BC rollouts; discounted suc-
+cess
+LIBERO, online
+FQL-style twin-Q TD, warm-started
+from MC
+mixed replay; discounted success
+RoboMimic Can, offline
+chunk critic, MC
+forked BC rollouts; discounted suc-
+cess
+OGBench, offline and online
+FQL-style twin-Q TD
+offline data,
+then mixed replay;
+benchmark reward
+Toy
+analytic ˆQ (no learned critic)
+—
+egj = JR(sj, a(0)
+j )∇a ˆQ(sj, a(0)
+j ), we solve
+stat
+j=1,...,B
+R(sj, a(0)
+j
++ ηegj) −R(sj, a(0)
+j )
+
+2 = dtarget
+(22)
+for η by a log-scale grid search followed by bisection. The statistic is the batch mean in offline-to-
+online learning and the median in offline distillation and robot test-time guidance. η is calibrated
+once and then held fixed: on the first actor batch in offline-to-online learning, on a held-out split of
+2048 states in offline distillation, and on a bank of fork-state samples for robot test-time guidance
+(η = 0.01). A calibration that does not converge is flagged, never clipped, and excluded from
+displacement-matched comparisons.
+Subtracting R(sj, a(0)
+j ) removes the map’s own offset R(s, a) −a, which is present even when
+eg = 0, so dtarget measures only critic-induced movement. The offset is not small: on 135 robot fork
+states, ∥R(a) −a∥2 has median 1.62, about 65 times the deployed dtarget = 0.025. Multiplying ˆQ
+by β > 0 multiplies every egj by β and the calibrated η by 1/β, so the calibrated step ηeg does not
+depend on the critic’s scale. The controlled toy problem instead calibrates the total displacement
+∥R(s, a + ηeg) −a∥2.
+Padded actions.
+For padded action representations (on the robot, 16 executable coordinates
+padded to 32, and 30 executed frames padded to the 50-frame horizon), the fixed orthogonal
+projector Pact retains executable coordinates and zeroes padded ones.
+The effective critic is
+bQ(s, a) := ˆQ(s, Pacta), and step ➊of Eq. (7) uses its gradient. All other operations and norms
+use model action coordinates.
+Guards.
+Numerical checks stop the run if a non-finite value appears in the critic value, its gradient,
+the JVP output, the proposal, the refined action, or R(a), or if η leaves [10−6, 102]; values are
+never patched, since a patched target would train the actor toward an arbitrary action without a
+trace. A displacement check discards an update if the critic-induced displacement exceeds a cap
+(0.5 by default, 0.25 on the robot) rather than rescaling it, because rescaling would still train on a
+displacement at which neither the retraction nor the critic’s local linearization is trusted. The cap
+matters because matching a batch statistic does not bound each action: on 240 robot fork frames,
+∥∇aQ∥has median 0.0155 and maximum 2.03, and 2.5% of the calibrated steps exceed the robot
+cap.
+C.2
+CRITICS
+RetraQ uses only the action gradient of a critic. Table 3 lists the critic used in each setting.
+19
+
+
+
+
+
+one chunk
+swapped
+reset
+seeded replay ×K
+(identical preﬁx)
+frozen π ﬁnishes the episode
+MC outcome
+s
+fork state s
+fork state s′
+(a) Fork: same state, one chunk swapped, outcome by rollout
+(b) Rank only within a fork group
+Figure 6:
+Forked rollouts provide local action comparisons. (a) Seeded replay from reset re-
+produces the same prefix K times and reaches the fork state s. In each branch, one action chunk is
+swapped for a perturbed chunk, the frozen policy π¯θ finishes the episode, and the branch is labeled
+by its Monte Carlo task outcome y. (b) Ranked pairs (arrows) are formed only within a fork group
+and place a successful branch (filled) above a failed one (hollow). Branches from different fork
+states s and s′ are never paired, because their outcome difference would mix the effect of the state
+with that of the action.
+Table 4: Robot fork corpus by branch type. Deviation is the Euclidean norm of the first-chunk
+deviation from the reference chunk on the perturbed joints J , in radians. The tier weight enters the
+critic loss, Eq. (26).
+Branch type
+n
+Success
+Deviation, median
+Deviation, max
+Tier weight
+Injected noise
+135
+0.348
+0.107
+0.320
+1.0
+Human teleoperation
+32
+0.469
+0.035
+0.084
+0.5
+Policy resample
+103
+0.291
+0.024
+0.094
+0.25
+C.2.1
+FORK CRITIC FOR TEST-TIME GUIDANCE
+Collection.
+A fork group is collected as in Figure 6a. Seeded replay reproduces the same prefix
+and reaches the fork state s. In each branch, the first action chunk after s is replaced, the frozen
+policy π¯θ finishes the episode, and the branch is labeled by its task outcome y. The reference chunk
+aref
+c
+is the chunk that the frozen policy predicts at the fork state. Because branches share the state
+and differ only in the replaced chunk, outcome differences within a group can be attributed to the
+action.
+Robot fork states and branches.
+The robot fork states are taken at two task-critical moments:
+the right arm has grasped the plug and is about to move it down toward the socket, and the plug is
+very close to the socket. Each collection run resets the robot to a fixed joint configuration at one
+of these moments. Runs are assigned to fork states by clustering their frame-0 joint proprioception;
+five collection runs yield four fork states. Scene variables that proprioception does not capture, such
+as the pose of the phone and cable, are not matched, so branches are not exact counterfactuals. A
+robot fork group contains three kinds of branches (Table 4). Injected-noise branches add a zero-
+mean Gaussian offset, constant over the chunk, to the coordinates J = {7, 8, 9}, joints 1–3 of the
+right arm that performs the insertion, with standard deviation σb = 0.3 times the per-coordinate
+action standard deviation. Policy-resample branches execute a new sample of the frozen policy, and
+human-teleoperated branches an operator-provided first chunk. The first chunk has Hexec = 30
+frames (1 s at 30 Hz). Of 300 collected rollouts, 270 are usable (n = 103, 105, 30, 32 over the four
+fork states; overall success 34.1%): we exclude rollouts with an operator intervention at any frame,
+whose later actions are not generated by the policy, and two whose first chunk is incomplete (24 and
+27 frames).
+Simulation forks.
+In simulation, forks are taken along replayed BC trajectories: every 12 environ-
+ment steps on LIBERO, and at steps 48, 96, and 144 on RoboMimic Can. LIBERO branches perturb
+20
+
+
+the chunk with independent Gaussian noise, and RoboMimic branches with temporally correlated
+AR(1) noise (coefficient 0.7, rescaled to unit standard deviation). Simulation labels are discounted
+Monte Carlo success γT , with T the number of steps to success; robot labels are binary terminal
+success judged by the operator.
+Action input and heads.
+Let ∆= a −aref
+c
+be the deviation in Eq. (8), ∆h its h-th control step,
+and PJ the selector of the perturbed coordinates. The action term reads the deviation through its
+mean over the executed chunk,
+u = ¯P∆:=
+1
+Hexec
+Hexec
+X
+h=1
+PJ ∆h ∈R3,
+Aω(∆) = fω( ¯P∆),
+fω(0) = 0,
+(23)
+which matches how the injected perturbation is applied. Because ¯P is fixed and linear, ∇aQϕ =
+κ ¯P ⊤∇fω(u) is zero on unperturbed and padded coordinates and beyond the executed chunk. The
+baseline is linear in the 16-dimensional joint proprioception, Bψ(s) = ψ⊤[p(s); 1], and carries
+almost no outcome information: alone, its held-out AUROC on the four fork states is 0.511, 0.527,
+0.578, and 0.410, whereas the action term reaches 0.727, 0.685, 0.814, and 0.508. The robot uses
+two action heads. Critic 1 is linear, fω(u) = w⊤u:
+Qϕ(s, a) = sigmoid
+ Bψ(s) + w⊤¯P(a −aref
+c(s))
+
+,
+ϕ = (ψ, w).
+(24)
+Critic 2 is nonlinear in the deviation, fω(u) = MLPω(u) −MLPω(0), and is trained on the same
+data. Fork states whose action standard deviation on J is below 0.25σb = 0.075 do not train the
+action head; this excludes state 3 (0.052).
+Loss.
+The fork critic is trained with
+L(ϕ) = Lout(ϕ) + λrankLrank(ω),
+λrank ≥0.
+(25)
+The outcome loss fits the predictions to the labels. The ranking loss compares branches of the same
+fork group and asks the one with the better outcome to receive the higher action score; since both
+branches share s, the baseline cancels and Lrank depends on ω alone. Pairs across fork groups
+are excluded (Figure 6b), because their outcome difference would also reflect the state. With logits
+νi = Bψ(si)+fω(ui), tier weights αi (Table 4), and ranked pairs P = {(i, j) : ci = cj, yi > yj+ϵ}
+with ϵ = 0.02, which drops pairs with nearly equal labels,
+L(ϕ) = λout
+P
+i αi BCE(νi, yi)
+P
+i αi
++ λrank
+P
+(i,j)∈P αij log
+ 1 + e−(νi−νj)
+P
+(i,j)∈P αij
++ λw Ei
+∇ufω(ui)
+2
+2,
+(26)
+where αij = min(αi, αj), λout = 0.1, λrank = 1, and λw = 10−2. For the linear head, the last
+term is ∥w∥2
+2. We train with learning rate 3 × 10−3 for 2000 steps.
+What the ablation shows.
+With four fork states and 270 rollouts, only a low-dimensional action
+direction can be resolved (Figure 7). Every richer action input or head raises in-sample AUROC but
+lowers the AUROC on held-out fork states: the linear head on the three-dimensional chunk mean
+reaches 0.741 in leave-one-state-out evaluation over states 0–2, whereas per-frame, all-coordinate,
+and state-dependent variants fall to 0.534–0.617, and the nonlinear head of Critic 2 reaches 0.694
+despite the highest in-sample AUROC (0.884). This is why Critic 1 is the default. Critic 2 failed a
+gate fixed in advance (held-out AUROC above 0.667 when state 3 is also held out; it reaches 0.649),
+but it is evaluated as a second test-time critic (Section 5.4) because, unlike Critic 1, its gradient
+varies with the action. Objective and data choices barely change transfer; in particular, removing the
+ranking term leaves the held-out AUROC at 0.745, so the fork critic’s transfer does not depend on
+it. Across three training seeds, the cosine similarity of the linear head’s ∇aQ exceeds 0.9999.
+What a linear head implies for RetraQ.
+With Eq. (24), the action gradient is κ ¯P ⊤w. Its direc-
+tion is the same at every action of a fork group, and Qϕ increases monotonically along it with no
+interior maximum. The critic therefore says which way to move but not how far: the step length
+comes from the displacement calibration of Eq. (22), not from a critic maximum. The data sup-
+port this direction only within the perturbation range, while a linear head extrapolates beyond it.
+The deployed step stays well inside that range: a median step changes each coordinate by at most
+dtarget = 0.025, whereas the injected perturbations have standard deviation σb = 0.3 on each
+perturbed coordinate.
+21
+
+
+0.65
+0.70
+0.75
+0.80
+0.85
+0.90
+In-sample AUROC
+0.50
+0.55
+0.60
+0.65
+0.70
+0.75
+Held-out AUROC, LOSO(3)
+used (linear, 3)
+per frame (90)
+all coords (16)
+all cells (480)
+low-rank w(s)
+MLP w(s)
+MLP in u
+no ranking
+ranking only
+wider action input
+richer head
+objective / data
+Figure 7: Fit versus transfer of fork-critic variants. In-sample AUROC versus leave-one-state-out
+AUROC over fork states 0–2. Wider action inputs and richer heads move right (better fit) and down
+(worse transfer); objective and data choices leave the used linear head’s transfer nearly unchanged.
+“MLP in u” is Critic 2. Dotted line: y = x.
+C.2.2
+REPLAY CRITICS FOR OFFLINE-TO-ONLINE LEARNING
+Online rollouts are not forked, so no two samples share a state and the ranking term is unavailable.
+A replay transition stores a context s, the executed part of a chunk (k ≤H frames, padded to
+the horizon H with a frame mask m; Appendix C.3), the per-frame rewards r0, . . . , rk−1, the next
+context s′, and a terminal flag d. On the robot, we train twin critics Qϕ1, Qϕ2 and a state value Vψ
+with implicit Q-learning (Kostrikov et al., 2022), with target critics Q ¯ϕi:
+LV (ψ) = E
+
+Lτ
+2
+ ¯q −Vψ(s)
+
+,
+¯q = sg
+
+min
+i
+Q ¯ϕi(s, a, m)
+
+,
+LQ(ϕ1, ϕ2) = E
+hP2
+i=1
+ Qϕi(s, a, m) −y
+2i
+,
+y = sg
+hPk−1
+h=0 γhrh + γk(1 −d) Vψ(s′)
+i
+,
+(27)
+where Lτ
+2(x) = |τ −⊮(x < 0)| x2 is the expectile loss. We use τ = 0.7, γ = 0.99 per executed
+frame, and Polyak averaging ¯ϕi ←(1 −ρ)¯ϕi + ρϕi with ρ = 0.005 after every update. The reward
+is sparse: r = 1 at the terminal frame of a success judged by the operator and 0 otherwise. The
+networks read frozen vision–language features of the BC model (masked mean pooling, concate-
+nated with the normalized robot state; 2080 dimensions). Q additionally takes the 30 × 16 executed
+actions and the 30-dimensional frame mask (2590 inputs in total); Q and V are MLPs with two
+hidden layers of width 256, LayerNorm, and tanh, with no output activation, and share no trainable
+parameters. Each is trained with Adam, learning rate 3×10−4, and gradient-norm clipping at 1.0, in
+FP32. RetraQ reads the frozen snapshot ˆQ = mini Qϕi. IQL evaluates the critics only at executed
+actions, so their values are supported by data while their normal gradients are unconstrained, which
+is the case step ➋handles.
+In simulation, LIBERO and OGBench use FQL-style twin-Q TD critics, whose bootstrap target
+evaluates the next action of the current actor. The LIBERO online critic is warm-started from the
+offline Monte Carlo chunk critic (8000 training steps); the OGBench critic is first trained for 106
+offline steps, frozen during offline RetraQ, and then trained online. Both mix offline and online data
+equally in critic batches.
+C.3
+THE THREE SETTINGS
+Table 5 summarizes how the settings of Section 4.3 use the shared operator REFINE.
+Test-time guidance on the robot.
+With all parameters fixed, RetraQ refines a sample of the BC
+policy before execution, only at detected fork states. The detector computes the Euclidean distance
+from the 16-dimensional joint proprioception to the four stored fork-state centroids and selects the
+22
+
+
+Table 5: The three RetraQ settings share the operator REFINE (Algorithm 1) and differ in its inputs
+and in how its output is used. Critics per platform are listed in Table 3.
+Setting
+Initial action a(0)
+Critic
+Use of a⋆
+Test-time guidance
+π¯θ(· | s) at fork states
+fork critic, Eq. (8)
+executed
+Offline distillation
+current actor at dataset states
+fixed during refinement
+distilled
+Offline-to-online
+executed chunks in replay D
+replay critic, snapshot ˆQ
+distilled
+nearest one if the distance is below 0.15 (within-state spread at most 0.007 rad; centroids at least 0.38
+apart). Guidance is restricted to states 0–2, since state 3 lies below the action-standard-deviation
+floor and its held-out AUROC is 0.446. Otherwise, and if the critic logit saturates (|ν| > 15) or
+a guard fails, the BC chunk is executed unchanged. Critic 1 and Critic 2 use the same detector,
+operator, and step size.
+Offline distillation.
+Offline distillation runs outer iterations on a fixed dataset without collection;
+the critic is not updated while targets are refined. In each iteration, the current actor samples an
+action at each dataset state (detached), REFINE improves it, and the actor is distilled toward the
+refined actions. Each iteration fits a new set of targets, so the actor’s Adam optimizer is re-initialized
+at its start. We run 30 iterations on the toy and 5 on LIBERO, RoboMimic, and OGBench, and report
+intermediate iterations where stated (LIBERO k ≤3, RoboMimic k = 2). On OGBench, offline
+RetraQ uses no anchor term (λBC = 0). On the robot, the offline-distillation arm instead fine-tunes
+π0.5 continuously on refined targets from the Critic 1 fork critic, with the deployed guidance level
+tg = 0.9 (t′
+g = 0.1 in the π0.5 convention) and a total-displacement target of 2.10 instead of the
+test-time dtarget = 0.025.
+Offline-to-online learning.
+Refinement starts from replayed actions. A replayed transition con-
+tains the executed part of a chunk, aexec, with k ≤H frames. We convert it to the normalized action
+coordinates of the BC flow (on the robot, absolute to delta actions, then normalization), zero-pad it
+to the horizon, a(0) = PadH(aexec, 0), and mark the executed frames with mh = ⊮[h ≤k]. The
+critic takes the mask as input, and the improvement loss is restricted to the executed frames,
+LFM(θ; s, a, m) := Et,z
+m ⊙
+ vθ(s, xt, t) −(a −z)
+2
+2,
+(28)
+where ⊙multiplies each frame by its mask entry; the loss of Section 4.3 is the case m = 1. The
+actor loss is EBπ
+
+λimpLFM(θ; s, a⋆, m)+λBCLFM(θ; s, aBC, 1)
+
+, where aBC is a freshly generated
+full-horizon chunk of the frozen BC policy on every platform. The improvement term supervises
+only the executed frames; the anchor term supplies targets for every frame. Gradients reach only θ,
+never target generation or the sampling chain. The BC flow ¯θ stays frozen throughout. Algorithm 2
+gives the robot version. Updates are triggered by new data: on the robot, every 20 new chunk
+transitions allow one actor update attempt and two critic updates, each drawing a fresh global batch
+of 128 chunk transitions (16 per GPU on 8 GPUs) entirely from online replay. An attempt whose
+guards fail is skipped, so the number of actor updates can be smaller than the number of attempts.
+No human interventions occurred in the reported online runs. In simulation, updates proceed in
+blocks (LIBERO: 1500 critic steps per 2500 environment steps; OGBench: 5000 critic steps per
+5000 environment steps), with η calibrated once as on the robot.
+C.4
+HYPERPARAMETERS
+Table 6 lists the RetraQ hyperparameters on each platform.
+D
+ADDITIONAL EXPERIMENTAL DETAILS AND RESULTS
+D.1
+OPERATOR DEFINITIONS AND CALIBRATION
+We use the abbreviations R, J, and g introduced in Section 5.1. Table 7 specifies the target used by
+each component ablation. The unchanged-target control measures changes caused by repeated self-
+distillation. The map-only control measures the result of applying the frozen action map without a
+critic step. Neither control is displacement-matched to the critic-guided arms.
+23
+
+
+Algorithm 2 Offline-to-online RetraQ on the robot, full version of Algorithm 1, with frame masks,
+guards, and the IQL critic update of Eq. (27). REFINE is defined in Algorithm 1; here ˆQ also takes
+the mask m.
+Require: BC parameters ¯θ; demonstrations Ddemo; replay buffer D; horizon H; refinement steps M; guidance
+level tg; target displacement dtarget; IQL parameters γ, τ, ρ; loss weights λimp, λBC; warm-up updates W;
+critic updates per cycle KQ
+1: θ ←¯θ (¯θ frozen); initialize Qϕ1, Qϕ2, Vψ; ¯ϕi ←ϕi; η ←unset
+2: for w = 1, . . . , W do
+3:
+IQLUPDATE(batch from Ddemo)
+▷actor fixed
+4: end for
+5: while training budget remains do
+6:
+Collect rollouts of πθ; label success or failure; append transitions to D
+7:
+for each update cycle allowed by the replay schedule do
+8:
+for j = 1, . . . , KQ do
+9:
+IQLUPDATE(batch from D)
+10:
+end for
+11:
+Freeze ˆQ(s, a, m) = mini Qϕi(s, a, m)
+12:
+Sample actor batch Bπ of (s, aexec, k) from D
+13:
+a(0) ←PadH(aexec, 0); mh ←⊮[h ≤k]
+▷normalized coordinates
+14:
+if η is unset then solve Eq. (22) on Bπ
+▷then held fixed
+15:
+a⋆←REFINE(s, a(0); ˆQ, η); aBC ∼π¯θ(· | s)
+▷full horizon
+16:
+Lπ ←EBπ
+
+λimpLFM(θ; s, a⋆, m) + λBCLFM(θ; s, aBC, 1)
+
+17:
+Update θ with ∇θLπ if the numerical and displacement guards pass
+18:
+end for
+19:
+Periodically synchronize actor weights to the rollout workers
+20: end while
+21: procedure IQLUPDATE(B)
+22:
+Update Vψ on LV , then Qϕ1, Qϕ2 on LQ (Eq. (27))
+23:
+¯ϕi ←(1 −ρ)¯ϕi + ρϕi for i = 1, 2
+24: end procedure
+Table 6: RetraQ hyperparameters. Values shared by all methods on a platform (policy backbone,
+evaluation protocol) are in Appendix D; critics are listed in Table 3.
+Toy
+LIBERO
+RoboMimic
+OGBench
+Real robot
+Guidance level tg (σg)
+0.9 (0.11)
+0.9 (0.11)‡
+Target displacement dtarget
+0.05†
+0.25
+0.10
+0.05
+0.025
+Refinement steps M
+1
+Displacement cap
+0.5
+0.25
+Executed frames per chunk
+–
+5
+8
+1
+30
+Flow integration steps
+100
+32
+64
+128
+10
+Offline outer iterations
+30
+5
+5
+5
+–
+Critic steps before improvement
+–
+8,000
+12,000 / iter.
+106
+see§
+Critic steps per online block
+–
+1,500
+–
+5,000
+2 / 20 trans.
+Actor batch size
+–
+256
+256
+512
+128
+Loss weights λimp / λBC
+–
+1 / 1
+1 / 1
+1 / 0 (offline)
+1 / 1
+†The toy calibrates the total displacement ∥R(s, a + ηeg) −a∥2; all other platforms calibrate the
+critic-induced displacement of Eq. (22). ‡Configured as t′
+g = 0.1 in the reversed time convention of the π0.5
+code base. §Test-time guidance: fork critic, 2000 steps on 270 forked rollouts. Offline-to-online: IQL critic
+warmed up on demonstrations, then 2 updates per 20 new transitions. On the robot, the actor is initialized
+from a π0.5 BC checkpoint trained for 80,000 steps on the task demonstrations and trained with AdamW
+(β = (0.9, 0.95), learning rate 3.75 × 10−5, 1000-step linear warm-up, cosine decay to 7.5 × 10−6) with the
+vision encoder frozen.
+The controlled toy campaign calibrates the median total movement ∥a⋆−a∥2 to its target displace-
+ment. The deployed calibration described in Section 4 instead measures the movement induced
+by the critic relative to the mapped baseline, ∥R(a + ηJ(a)g) −R(a)∥2. These quantities differ
+whenever R(a)̸ = a, so the controlled results evaluate the operator under the toy calibration. AWR
+24
+
+
+Table 7: Targets for component ablations. The step size η is calibrated separately for each guided
+arm.
+Name
+Target a⋆
+Self-distillation
+a
+Map-only
+R(a)
+Raw ascent
+a + ηg
+Filter-only
+a + ηJ(a)g
+Raw+R
+R(a + ηg)
+RetraQ
+R(a + ηJ(a)g)
+Table 8: Forward-Jacobian diagnostics for one D = 16 flow. Each cell is a quantile over query
+points.
+Query set
+GN, med.
+GN, 95th
+ET , med.
+ET , 95th
+On manifold
+0.0341
+0.0446
+0.0597
+0.3979
+Actor samples
+0.0334
+0.0424
+0.0470
+0.3483
+Perturbed points
+0.0342
+0.0448
+0.0604
+0.3977
+is not displacement-calibrated in the evaluated implementation. QAM (Li & Levine, 2026) fits the
+actor by adjoint matching, with the frozen BC flow as the base field; its temperature is matched to
+the same target displacement by bisection on the achieved actor drift and reverts to its default value
+when the target lies outside the achievable range.
+Online component runs can acquire different replay data and critic parameters as training proceeds,
+so their differences measure the resulting learning procedures; the controlled problems of Section 5.2
+isolate the immediate effect of each operator at fixed actions and a fixed critic.
+D.2
+FORWARD-JACOBIAN DIAGNOSTICS
+Fix a context and a point a on its known k-dimensional manifold, with 1 ≤k < D. Let PT (a) and
+PN(a) be the orthogonal tangent and normal projectors defined in Section 2. We measure
+GN(a) := ∥J(a)PN(a)∥F
+√
+D −k
+,
+(29)
+ET (a) := ∥(J(a) −ID)PT (a)∥F
+√
+k
+,
+(30)
+where ∥·∥F is the Frobenius norm, the square root of the sum of squared matrix entries. Equivalently,
+these are root-mean-square responses over an orthonormal normal or tangent basis. They also equal
+the root-mean-square responses to uniformly sampled unit directions in the respective subspaces.
+The implementation evaluates the basis responses with forward JVPs without forming the Jacobian.
+For J = PT , both diagnostics vanish. For J = ID, normal gain is one and tangent error is zero.
+Small tangent error alone therefore does not establish normal filtering. These diagnostics describe
+average directional responses, rather than worst-direction operator-norm bounds.
+Table 8 reports the D = 16 diagnostics. For sampled or perturbed points away from the manifold,
+the reference tangent and normal spaces are evaluated at their known manifold projections. Each
+row summarizes 512 query points for one frozen flow at tg = 0.9.
+For this flow, a separate same-input comparison between Jv and J⊤v reports a relative difference
+of approximately 0.9167, after the campaign’s aggregation over points and four probe directions.
+Because the learned Jacobian is far from symmetric, we report forward-Jacobian diagnostics, which
+match the JVP used by RetraQ.
+The dimension sweep in Table 9 uses a different geometric family from the D = 16 refinement
+campaign. Training budget was held fixed across dimensions, so fitting error also varies across
+configurations and the sweep does not isolate a causal effect of dimension. The D = 16 problem is
+not part of this sweep.
+25
+
+
+Table 9: Separate dimension sweep. GN is the median normal gain at the evaluation time tg.
+Training budget is fixed across dimensions. Dashes mark two curved cells whose flows did not
+pass the fit check.
+D
+k
+Geometry
+tg
+GN
+Model check
+2
+1
+flat
+0.9844
+0.0567
+accepted
+2
+1
+curved
+0.9531
+0.0343
+accepted
+8
+2
+flat
+0.9844
+0.0789
+accepted
+8
+2
+curved
+0.9844
+0.0958
+accepted
+32
+2
+flat
+0.9844
+0.2120
+accepted
+32
+2
+curved
+—
+—
+not accepted
+128
+2
+flat
+0.9844
+0.8642
+accepted
+128
+2
+curved
+—
+—
+not accepted
+512
+2
+flat
+0.9844
+0.9659
+accepted
+512
+2
+curved
+0.9844
+0.9661
+accepted
+Table 10: Controlled D = 16 problem after 30 refinement–distillation rounds. The objective is
+averaged over 4096 samples within each actor seed. The distance statistic is the within-seed 95th
+percentile of Euclidean distance to the known manifold. Both columns report medians over eight
+actor seeds sharing one reference flow and critic. The map-only probe did not report this distance
+percentile.
+Method
+True objective ↑
+Distance, 95th pct. ↓
+BC reference
+0.3947
+0.0149
+Self-distillation
+0.2656
+0.0812
+Map-only
+0.2859
+—
+Raw ascent
+-16.7940
+1.0160
+Filter-only
+-0.5822
+0.4300
+Raw+R
+0.7744
+0.0726
+RetraQ
+0.8272
+0.0284
+Guidance-level sweep.
+Figure 4a,b repeats the diagnostics on flat manifolds with D
+∈
+{2, 8, 32, 128, 512} at five guidance levels tg ∈{0.922, 0.938, 0.953, 0.969, 0.984}, with one flow
+per dimension trained for 20,000 steps (512 on-manifold query points; 128 for D = 512). The
+deployed level tg = 0.9 lies just below this grid. Across the grid, the tangent error falls from about
+0.07–0.09 to about 0.01–0.02, whereas the normal gain rises, from 0.27 to 0.86 at D = 128 and
+from 0.84 to 0.97 at D = 512; for D ≤8 it stays below 0.1. Because the training budget is fixed,
+the flow fits the high-dimensional cells worst (normalized held-out loss 0.708 at D = 512 against
+0.072–0.418 elsewhere), so the growth with D is confounded with fitting quality. Curved cells at
+D = 32 and 128, whose flows did not pass the fit check, are omitted.
+Critic exploitation.
+On the D = 16 problem, the critic’s predicted objective and the true objective
+of the refined actions are 1.498 and −16.794 for raw ascent, 0.679 and −0.582 for filter-only, 0.831
+and 0.774 for Raw+R, and 0.838 and 0.827 for RetraQ (Figure 4c).
+D.3
+CONTROLLED REFINEMENT RESULTS
+Table 10 uses the batch mean of the analytic task objective before taking the median over actor seeds.
+Using the batch median instead changes the filter-only result from −0.5822 to 0.1088. Both sum-
+marize the same campaign but answer different questions about its sample distribution. The batch
+mean is retained as the primary objective statistic so that the poor lower tail remains represented.
+The reported distance percentile describes proximity to the known manifold. It is not a lower bound
+or a measure of statistical uncertainty.
+We report continuous distances rather than threshold-based out-of-distribution fractions, whose ra-
+dius would depend on a reference control that itself drifts.
+26
+
+
+Spatial (6 tasks)
+Goal (10 tasks)
+Object (10 tasks)
+20
+40
+60
+80
+Final online success (%)
+78.1
+81.3
+66.4
+BC
+BC
+BC
+Self-distillation
+AWR
+FlowDPG
+Q-VGM
+QAM
+Raw ascent
+Filter-only
+Raw+R
+RFPI
+Figure 8: Final online LIBERO success (%), mean ± standard deviation over three actor seeds.
+Cool colors: baselines; hatched warm colors: component ablations of RetraQ; dashed lines: BC. All
+numbers are in Table 11.
+Self-dist.
+Raw
+Filter
+AWR
+FlowDPG
+Q-VGM
+QAM
+Raw+R
+RFPI
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+‖a−R(s,a)‖2
+grey: demonstrations (p5--p95)
+Spatial (6 tasks)
+Self-dist.
+Raw
+Filter
+AWR
+FlowDPG
+Q-VGM
+QAM
+Raw+R
+RFPI
+Goal (10 tasks)
+Self-dist.
+Raw
+Filter
+AWR
+FlowDPG
+Q-VGM
+QAM
+Raw+R
+RFPI
+Object (10 tasks)
+Figure 9: Retraction residual of the final online actors on LIBERO, ∥a −R(s, a)∥2 at tg = 0.9,
+pooled over tasks and seeds (boxes: quartiles; whiskers: 5th–95th percentiles). Grey band and dotted
+line: the same residual on held-out demonstration chunks. The residual is computed with the frozen
+map that RetraQ and Raw+R use to build their targets, so it measures consistency with the behavior
+model rather than a distance to the data.
+D.4
+LIBERO EVALUATION AND OFFLINE STABILITY
+Figure 9 shows that the two retracted arms produce actions near fixed points of the frozen map: more
+than 99% of their actions have a smaller residual than the median demonstration chunk, against 29–
+91% for the other arms. Actors trained without the retraction, including self-distillation, remain
+within the range of the demonstrations.
+Online LIBERO evaluation uses 30 test initializations per task and actor seed, indexed 0–29. The
+reported validation protocol uses five initializations starting at index 45. The comparison covers all
+ten Goal and all ten Object tasks. The online Spatial evaluation covers six tasks, with task indices
+{0, 1, 4, 5, 6, 7}. These are the Spatial tasks with the lowest BC success; on the remaining tasks, BC
+already leaves little room for improvement through offline or online fine-tuning. The offline Spatial
+campaign covers eight tasks, so the two Spatial averages are not directly comparable.
+For each training seed, task success rates are averaged with equal task weights. Table 11 reports the
+mean and sample standard deviation of these seed-level averages.
+Limits of repeated offline improvement.
+Repeated offline improvement behaves differently from
+online improvement. After three refinement–distillation rounds, RetraQ success falls from the BC
+reference rates of 69.58%, 69.00%, and 55.33% to 39.86%, 50.00%, and 21.67% on the evaluated
+Spatial, Goal, and Object task sets, respectively (Table 12 and Figure 10). AWR and FlowDPG
+do not exhibit the same across-suite deterioration under their evaluated configurations. The self-
+distillation control also changes over rounds, although its decline is smaller than RetraQ’s. These
+27
+
+
+Table 11: All online LIBERO arms. Entries are success (%) as mean ± across-seed standard devia-
+tion. Goal and Object cover all ten tasks. Spatial covers six tasks.
+Method
+Goal (10 tasks)
+Object (10 tasks)
+Spatial (6 tasks)
+Self-distillation
+59.56 ± 11.91
+42.22 ± 5.30
+35.74 ± 12.94
+AWR
+71.89 ± 3.29
+58.44 ± 0.69
+64.81 ± 0.64
+FlowDPG
+68.11 ± 3.20
+49.33 ± 7.97
+60.37 ± 3.61
+Q-VGM
+73.56 ± 0.38
+59.89 ± 1.95
+70.56 ± 0.56
+QAM
+73.11 ± 0.69
+60.89 ± 0.69
+61.48 ± 2.74
+Raw ascent
+67.89 ± 5.82
+56.56 ± 6.38
+59.26 ± 7.34
+Filter-only
+70.89 ± 5.60
+57.78 ± 6.00
+63.52 ± 10.08
+Raw+R
+79.44 ± 1.39
+62.11 ± 6.68
+75.37 ± 1.70
+RetraQ
+81.34 ± 3.71
+66.42 ± 5.18
+78.10 ± 4.23
+Table 12: Offline LIBERO success (%) at each fixed refinement round r. Each value averages
+three actor seeds and 30 evaluation episodes per task and seed, with equal task weights. Shared BC
+reference rates are given in the text.
+Spatial (8 tasks)
+Goal (10 tasks)
+Object (10 tasks)
+Method
+r = 1
+r = 2
+r = 3
+r = 1
+r = 2
+r = 3
+r = 1
+r = 2
+r = 3
+Self-distillation
+64.86
+61.11
+62.22
+66.67
+66.11
+66.11
+50.22
+51.44
+51.00
+AWR
+65.56
+70.28
+69.86
+72.00
+73.00
+76.11
+55.44
+57.67
+58.78
+FlowDPG
+65.00
+64.31
+64.58
+73.67
+75.44
+74.33
+56.67
+55.89
+56.44
+Q-VGM
+19.86
+23.89
+21.94
+34.22
+35.33
+32.44
+19.89
+18.56
+17.56
+QAM
+40.83
+38.06
+37.92
+36.67
+34.44
+34.22
+24.11
+22.89
+20.33
+Raw ascent
+38.89
+22.08
+16.67
+56.11
+40.33
+23.33
+39.22
+17.44
+8.89
+RetraQ
+71.39
+54.86
+39.86
+67.78
+55.33
+50.00
+55.44
+29.89
+21.67
+results limit claims of reliable repeated offline improvement. They motivate distinguishing errors in
+refined targets from errors introduced when fitting those targets, which the final policy scores alone
+cannot separate.
+The offline curves in Table 12 evaluate fixed rounds and show the complete available suite aggre-
+gates. Round is denoted by r to distinguish it from the intrinsic dimension k used in the geometric
+analysis. The shared BC reference is measured once per task. Raw+R and map-only were not evalu-
+ated in this offline LIBERO campaign. On Spatial, AWR and QAM were evaluated after a simulator
+reinstallation that changed the outcomes of re-evaluated earlier cells, so their Spatial offline entries
+are not directly comparable with those of the other arms.
+The offline BC reference means are 69.58% for the eight Spatial tasks, 69.00% for Goal, and 55.33%
+for Object. Restricting the Spatial BC evaluations to the six online task indices gives 63.33%.
+Figure 8 uses 63.33%, 69.00%, and 55.33% as the BC references for the online Spatial, Goal, and
+Object suites.
+D.5
+ROBOMIMIC HELD-OUT COMPARISON
+The preferred Can comparison fixes the number of refinement rounds at two using evaluation seeds
+90000–90039, then evaluates on held-out seeds 90100–90199. Each trained arm has three actor-
+training seeds and 100 held-out episodes per seed. The BC reference has one checkpoint evaluated
+on 100 episodes. The broader 90000–90199 evaluation band includes selection episodes and is not
+used as the primary held-out estimate.
+For RetraQ minus Raw+R, the paired 95% interval is [−2.00, 8.67] percentage points around a
+difference of 3.33 points. It was constructed by resampling episode pairs within each training seed
+and is conditional on those trained policies. The reported McNemar value is p = 0.268. The
+difference is therefore not statistically significant at this sample size.
+Critic quality.
+Table 14 repeats the Can refinement with three critics trained on 588, 3,234, and
+4,410 samples. Each entry is the best success over refinement rounds r ≥1 on the selection band
+28
+
+
+BC
+1
+2
+3
+Refinement round r
+0
+20
+40
+60
+80
+Offline success (%)
+Spatial (8 tasks)
+BC
+1
+2
+3
+Refinement round r
+Goal (10 tasks)
+Self-distillation
+AWR
+FlowDPG
+Q-VGM
+QAM
+Raw ascent
+RFPI
+BC
+1
+2
+3
+Refinement round r
+Object (10 tasks)
+Figure 10: Repeated offline refinement on LIBERO (Table 12). Round “BC” is the shared BC
+reference (dashed line).
+Table 13: RoboMimic Can held-out success (%) after two refinement rounds. The final column is the
+range across the three actor seeds, not a confidence interval. The BC reference has one checkpoint.
+Method
+Mean
+Across-seed range
+BC reference
+53.00
+one checkpoint
+FlowDPG
+64.33
+62.00–67.00
+Q-VGM
+69.00
+68.00–71.00
+Raw+R
+67.00
+65.00–69.00
+RetraQ
+70.33
+64.00–77.00
+(seeds 90000–90039, 40 episodes per actor seed), and the round is selected on the same episodes, so
+the entries are optimistic peaks rather than held-out estimates. The BC rate on this band is 57.5%.
+With the weakest critic, RetraQ does not exceed BC and ranks last; with the two stronger critics, it
+ranks first. At 4,410 samples, only Q-VGM has three actor seeds. For the RetraQ arm, the filtered
+and raw gradients have mean cosine 0.670, 0.697, and 0.712 for the three critics, with norm ratios
+∥JRg∥/∥g∥of 0.400, 0.342, and 0.349 (first round, averaged over seeds).
+D.6
+OGBENCH ONLINE COMPARISON
+The cube-single campaign starts from an offline-refined actor. The reported initial success is 30.7%
+for that actor and 8.0% for the BC reference. Table 15 reports final policies with two training seeds
+and 200 evaluation episodes per seed.
+The table’s standard deviations summarize two training seeds.
+Filter diagnostics.
+During online training of the RetraQ arm, we record the cosine between the
+filtered and raw critic gradients and their norm ratio at 10k, 25k, 50k, and 100k steps for both seeds.
+The median cosine is 0.988–0.991 at every checkpoint, and the ratio of median norms ∥JRg∥/∥g∥
+is 0.42–0.48. On this task, the filter therefore changes mainly the length of the step, which the dis-
+placement calibration then sets, consistent with the near-equal final success of RetraQ and Raw+R
+in Table 15.
+On the harder cube-double task, both evaluated methods remain near zero (RetraQ 2.50%, Q-VGM
+1.25%; two seeds, 400 episodes each), so we do not draw conclusions from it.
+29
+
+
+Table 14: RoboMimic Can success (%) versus critic training-set size. Best round per method,
+selected on the same selection-band episodes; BC is 57.5%. ‡One actor seed; all other cells have
+three.
+Critic samples
+RetraQ
+Q-VGM
+FlowDPG
+588
+57.5
+59.2
+62.5
+3,234
+73.3
+56.7
+71.7
+4,410
+87.5‡
+79.2
+80.0‡
+Table 15: Final OGBench cube-single success (%), mean ± standard deviation over two seeds.
+Method
+Success
+Continued BC
+3.50 ± 1.41
+Self-distillation
+19.75 ± 13.79
+Map-only
+0.25 ± 0.35
+Raw ascent
+97.00 ± 3.54
+Raw+R
+99.00 ± 0.71
+RetraQ
+98.75 ± 0.35
+Q-VGM
+95.00 ± 5.66
+FlowDPG
+4.50 ± 0.71
+D.7
+IS RETRAQ BEHAVIOR REGULARIZATION?
+A natural concern is that, at σg ≈0.11, the map R might act mainly as a pull toward the behavior
+policy and JR as an isotropic shrinkage, so that RetraQ would reduce to critic ascent plus behavior
+regularization. The evidence collected above bears on this question as follows.
+An explicit behavior anchor does not reproduce the retraction.
+On LIBERO, the component
+ablations share the distillation objective of Eq. (9), including its BC anchor, and differ only in their
+targets (Table 7). With this anchor, raw ascent and filter-only remain within about two points of BC
+on average, whereas replacing the target a + ηg by R(a + ηg) adds 5.6–16.1 points (Table 11). The
+retraction therefore contributes beyond the behavior regularization that the anchor already provides.
+The map alone does not improve the policy.
+Map-only targets R(a) apply the same map without
+a critic step. They do not improve over the behavior policy: the true objective is 0.286 against 0.395
+for BC on the D = 16 problem (Table 10), and OGBench success is 0.25% against 3.50% for
+continued BC (Table 15). Self-distillation also falls below BC on LIBERO. The gains thus require
+the critic direction; R contributes by correcting the critic step rather than by regularizing on its own.
+RetraQ moves along the manifold, not back to BC.
+On the D = 16 problem, where the manifold
+is known, a pull toward the behavior policy would move refined actions toward BC and their objec-
+tive toward BC’s 0.395. RetraQ instead reaches a true objective of 0.827, while the 95th-percentile
+distance to the manifold changes only from 0.015 for BC to 0.028, against 0.073 for Raw+R (Ta-
+ble 10). The improvement therefore comes from motion along the manifold. On this problem, the
+learned JR has median normal gain 0.034 and tangent error 0.060 on the manifold (Table 8): it is
+close to PT , not to a scaled identity.
+D.8
+REAL-ROBOT SETUP AND RECORDS
+Platform and policy.
+The task is phone-charging plug insertion on an AgiBot G02 dual-arm robot
+controlled at 30 Hz, with three cameras (head and both wrists). The policy is a π0.5 flow behavior-
+cloned on task demonstrations for 80,000 steps (batch size 256). It predicts 50-frame chunks, of
+which the first 30 frames (1 s) are executed, and its flow is integrated with 10 steps.
+Test-time guidance.
+RetraQ uses tg = 0.9 (σg ≈0.11), η = 0.01 calibrated once offline and then
+frozen, dtarget = 0.025, and a displacement cap of 0.25 (Appendix C.1). Guidance is enabled only
+at detected fork states 0–2 (Appendix C.3); elsewhere the BC chunk is executed unchanged. The
+30
+
+
+Table 16: Real-robot phone-charging success rates (%) without online interaction, as plotted in
+Figure 5b. Top: test-time guidance of the frozen BC policy; the BC reference is shared across the
+two critic columns, and critic-guided methods are displacement-matched to RetraQ. Middle: added
+test-time component controls. Map-only takes no critic step and has a single entry shared across the
+columns. Each entry is over 60 trials. Bottom: offline distillation with the deployed guidance level
+tg = 0.9 and a larger displacement budget shared by the three arms; the RetraQ arm uses the Critic 1
+fork critic.
+Method
+Critic 1
+Critic 2
+Test-time guidance (policy parameters fixed)
+BC
+55.00
+QGF (Zhou et al., 2026)
+58.33
+56.67
+Q-VGM
+0.00
+58.33
+FlowDPG
+63.33
+66.67
+RetraQ
+76.67
+73.33
+Component controls (test time)
+Map-only R(a)
+58.33
+Raw+R: R(a + ηg)
+73.33
+66.67
+Offline distillation (shared displacement budget)
+Q-VGM
+0.00
+—
+FlowDPG
+28.33
+—
+RetraQ
+60.00
+—
+Table 17: Real-robot offline-to-online success (%) versus online training time, as plotted in Fig-
+ure 5c. All methods start from the same BC policy and the same warmed-up IQL critic (0 h); each
+then trains its own critic on its own rollouts under the same total interaction budget. Each checkpoint
+of each training run is evaluated with 60 trials, and each entry is the mean over three training runs
+per method. The updated comparison includes DSRL under the same protocol.
+Method
+0 h
+0.5 h
+1.0 h
+QGF
+55.00
+88.33
+91.67
+FlowDPG
+55.00
+88.33
+86.67
+Q-VGM
+55.00
+95.00
+93.33
+DSRL (Wagenmaker et al., 2025)
+55.00
+86.67
+93.33
+RetraQ
+55.00
+98.33
+100.00
+baselines use the same frozen policy, the same critic, and the same gate: QGF updates the velocity
+as v ←v−λg without a 1/t factor, FlowDPG takes a normalized velocity step with a 1/t factor, and
+Q-VGM follows its first version (Wang et al., 2026): it takes gradient-clipped ascent steps along g
+from the one-step clean-action estimate, clips each iterate to the action range, and keeps the highest-
+valued iterate, with gating and a 1/t factor. Their step sizes are set by bisection so that their median
+guided displacement equals the median displacement of the deployed RetraQ arm.
+Critics and trials.
+Every real-robot evaluation consists of 60 trials. In offline-to-online learning,
+this holds for every checkpoint of each of the three training runs per method, so each reported online
+entry averages 3 × 60 trials. Critic 1 and Critic 2 are the linear and the nonlinear fork critic of
+Appendix C.2.1, trained on the same data.
+Why Q-VGM fails with the linear critic.
+With Critic 1, Aω in Eq. (8) is linear in the action
+deviation, so ∇aQ points in the same direction at every action, and the critic value increases mono-
+tonically along it. Q-VGM takes several ascent steps along this direction, clips each iterate to the
+action range, and keeps the highest-valued iterate. Under a monotone critic, this rule always selects
+the last, farthest iterate, and neither the coordinate clip nor the value-based selection removes the
+normal component of the fixed direction. The executed chunks can therefore leave the region cov-
+ered by the behavior data at the fork states, which is consistent with the observed failure of every
+trial. Because the step size is matched to RetraQ’s median displacement, this failure stems from the
+direction of the update rather than its size. With the nonlinear Critic 2, the gradient direction varies
+31
+
+
+0
+10
+20
+30
+Time in episode (s)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+min(Q1,Q2)
+(a)
+Critic after 1.0 h of online training
+RFPI success 1
+RFPI success 2
+RFPI success 3
+BC failure 1
+BC failure 2
+0
+10
+20
+30
+Time in episode (s)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+(b)
+Successful rollout, critic over training
+warm-up end
+0.5 h
+1.0 h
+Figure 11: Online IQL critic along fixed evaluation rollouts (min(Q1, Q2) at the end of each 1 s
+action chunk). (a) Critic after 1.0 h of online training along three successful rollouts of the online
+RetraQ policy and two failed rollouts of the BC policy; markers show the last chunk. The value
+rises sharply only in the final seconds of successful insertions. The two groups come from different
+policies, so this panel is illustrative. (b) One successful rollout scored by the critic at successive
+checkpoints. After warm-up, the critic assigns high values early in the episode; with online training,
+it concentrates value at the insertion.
+with the action and the value need not increase monotonically along the ascent path, and Q-VGM
+stays near BC (58.33%). RetraQ receives the same gradient but removes its normal component with
+JR and maps the endpoint back with R.
+Offline distillation.
+The offline-distillation arms are a separate experiment. They distill refined
+targets into the policy without online interaction, under one shared displacement budget: the total
+RetraQ displacement (2.10 at η = 0.05) measured at this setting. The RetraQ arm uses the Critic 1
+fork critic and the same guidance level as deployment, tg = 0.9 (t′
+g = 0.1 in the π0.5 convention).
+The displacement budget, however, is much larger than that of test-time guidance (dtarget = 0.025),
+far outside the perturbation range that supervises the fork critic, so it probes how each method’s
+targets behave when the critic is queried away from its training data. The Q-VGM-distilled pol-
+icy reaches 0%: it repeatedly hits the table. The FlowDPG-distilled policy reaches 28.33%: it
+approaches the socket but frequently misaligns the plug at insertion. The RetraQ-distilled policy
+reaches 60.00%, on par with the BC rate of 55% (Fisher’s exact test, p = 0.71). At this budget,
+unconstrained targets thus degrade the distilled policy, whereas RetraQ targets preserve it; a com-
+parison that varies only dtarget would be needed to determine whether smaller displacements also
+let offline RetraQ improve substantially over BC.
+Online RetraQ.
+Averaged over three training runs, online RetraQ reaches 98.33% after 30 min-
+utes and 100% after one hour of online training, the highest success of all methods at each checkpoint
+(Table 17). It uses the IQL critic and the update schedule of Appendix C.3: every 20 new chunk
+transitions allow one actor update attempt and two critic updates, with batches drawn entirely from
+online replay. No human interventions occurred during training; episodes are labeled by the operator
+as successes or failures.
+32
