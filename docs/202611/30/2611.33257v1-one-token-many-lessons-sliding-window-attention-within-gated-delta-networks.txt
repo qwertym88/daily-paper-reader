@@ -1,0 +1,728 @@
+Title: One Token, Many Lessons: Sliding-Window Attention within Gated Delta Networks
+
+URL Source: https://arxiv.org/pdf/2611.33257v1
+
+Published Time: Thu, 26 Nov 2026 01:05:25 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# One Token, Many Lessons: Sliding-Window Attention within Gated Delta Networks 
+
+YuchenSong 1 Yangbin Chen 1
+
+## Abstract 
+
+Linear attention compresses historical context into a fixed-size recurrent state, reducing the com-putational and memory costs of long-sequence modeling. From the perspective of test-time re-gression (TTR), the state matrix can be viewed as an online-learned regression model, where keys and values serve as inputs and targets re-spectively, and queries are used to read from the model. From this perspective, the effectiveness of state learning depends not only on the update rule but also on how the key–value learning pairs used for state updates are constructed. While existing work has largely focused on how the state is updated and organized, we investigate how the learning pairs used for state updates are constructed. To this end, we propose Sliding-
+
+Window Gated Delta Net (SWGDN), which re-places short convolutions in the Delta-Rule lin-ear attention with sliding-window attention to perform content-dependent local aggregation of projected queries, keys, and values. Our experi-ments show that SWGDN makes the key–value pairs used in consecutive updates more similar in both GDN2 and KDA. In SWGDN, carrying information from the same token across updates can help the recurrent state reinforce a previously learned association. The local mixing strategy can be incorporated into any Delta-Rule-based linear attention architectures without changing their state update equations or chunkwise par-allel algorithms. We apply this strategy to two Delta-Rule variants, GDN2 and KDA, experimen-tal results demonstrate that SWGDN outperforms the original Delta-Rule baseline across multiple benchmarks. 
+
+> 1
+
+Xi’an Jiaotong-Liverpool University, Suzhou, China. Corre-spondence to: YangbinChen <yangbin.chen@xjtlu.edu.cn >.
+
+Preprint. November 26, 2026. 
+
+## 1. Introduction 
+
+Transformers(Vaswani et al., 2017) have become the domi-nant architecture for language modeling due to their explicit access to historical context and efficient parallel compu-tation. However, the computational complexity of stan-dard full attention grows quadratically with sequence length, while autoregressive decoding requires an increasingly large KV cache, introducing substantial computational and mem-ory overhead for long-context modeling. In contrast, linear attention(Katharopoulos et al.; Choromanski et al., 2020; Peng et al., 2021; Kasai et al., 2021; Peng et al., 2023; Sun et al., 2023; Yang et al., 2024; Qin et al., 2024) compresses historical information into a fixed-size recurrent state, reduc-ing sequence-processing complexity to linear time and en-abling constant per-token computational and memory costs during decoding with respect to context length. Test-Time Regression (TTR)(Wang et al.) provides a per-spective on linear attention, interpreting the state matrix S as a regression model that learns the mapping Sk = v. At each position, the key-value pair (kt, v t) forms a training exam-ple, while the query qt retrieves information from the current state through Stqt. From this perspective, different linear attention architectures can be understood as employing dif-ferent optimization strategies. Linear attention corresponds to a batch gradient step from zero, while DeltaNet (Yang et al.; Schlag et al.) performs a single online stochastic gradi-ent descent step to correct the current prediction. GDN and KDA(Team et al., 2025; Yang et al., 2025; Gu & Dao, 2024) further introduce forgetting mechanisms and channel-wise decay, whereas GDN2(Hatamizadeh et al.) decouples erase and write gates, which admits a preconditioned-gradient interpretation. Following this direction, MesaNet(Oswald et al.; von Oswald et al., 2024) and Preconditioned Gated DeltaNet (PGDN)(Tumma et al.) improve regression fitting through conjugate gradient methods and curvature-aware preconditioning, respectively. However, these approaches primarily focus on how to solve the regression problem, explicitly modifying the state update equations and intro-ducing more complex chunkwise parallel algorithms. This raises a complementary question: Can we improve linear attention while preserving the original recurrent update rules and chunkwise parallel algorithms? 
+
+1arXiv:2611.33257v1 [cs.LG] 24 Nov 2026 SWGDN 
+
+In this work, we shift our attention to the short convolu-tions applied before recurrent state updates. From the TTR perspective, short convolutions directly participate in con-structing the training inputs, targets, and queries at each step. However, conventional short convolutions employ fixed mixing coefficients across relative positions, limiting their ability to adapt the construction of keys, values, and queries to the current local context. Previous studies have explored replacing static convolutions with dynamic con-volutions, allowing input-dependent aggregation(Sieberling et al., 2026; Wu et al., 2019). Nevertheless, such approaches do not explicitly model pairwise content relevance within the local window. From an online learning perspective, lo-cal mixing determines not only what is learned at each step, but also whether a particular association can be repeatedly reinforced at subsequent positions. We propose Sliding-Window Gated DeltaNet (SWGDN), which replaces short convolutions with sliding-window at-tention. To reduce parameter count and computational over-head, we introduce a learnable tensor in each of the three branches (Q, K, and V) to replace the content-dependent queries used in sliding-window attention. Each pseudo-query computes attention scores against the keys within its local window, producing attention weights for local feature aggregation. Overlapping windows allow the same token to consistently receive high attention weights across different sliding windows. At the 340M scale, adjacent pairs are more similar with SWGDN than with the corresponding baselines in the layers measured. In SWGDN, we intervene on the contribution of a single source token and find cases where it helps successive writes reduce the residual of the same earlier association. Importantly, our modification operates only on local mixing before the recurrent update, allowing the original recur-rence rules and chunkwise parallel algorithms to be reused without modification. We further investigate different granu-larities of attention-based aggregation, including SWGDN2-G1, where all channels share a single pseudo-query group; SWGDN2-G16, where each group of four channels shares a pseudo-query; and SWGDN2-G64, where each channel has an independent pseudo-query. Our experiments demonstrate that a single shared pseudo-query group already captures most of the performance gains.Our contributions are sum-marized as follows • We propose SWGDN, a simple and efficient approach to improving Gated DeltaNet (GDN) by replacing the short convolution in linear attention with sliding-window attention. Since our method leaves the core linear attention mechanism unchanged, it can directly reuse existing linear attention kernels without modifi-cation. We believe this approach opens up a promising new direction for improving linear attention architec-tures. • We show that local mixing changes the similarity of adjacent learning pairs in both backbones. In SWGDN, an intervention links a shared source token to the re-duction of an earlier association’s residual across suc-cessive writes. 
+
+## 2. Background 
+
+2.1. Test-Time Regression 
+
+Test-Time Regression (TTR) interprets the state matrix S in linear attention as an online regression model. Specifically, key-value pairs (kt, v t) serve as input samples and regres-sion targets, respectively. The model stores their associa-tions by learning the mapping Sk t ≈ vt and retrieves stored information through ot = Stqt. From this perspective, the state accumulation in linear attention can be interpreted as a single batch gradient descent step on the squared error over historical samples, starting from zero initialization. For the current training pair (kt, v t), the least-squares objective is defined as 
+
+ℓt(S) = 12 ∥Sk t − vt∥22. (1) In contrast, DeltaNet performs a single online gradient de-scent step on the current sample, starting from the previous state St−1:
+
+St = St−1 − βt∇S ℓt(St−1)= St−1 + βt(vt − St−1kt)k⊤ 
+
+> t
+
+. (2) Gated DeltaNet (GDN) introduces data-dependent decay, while Kimi Delta Attention (KDA) extends decay to indi-vidual channels. With Dt = Diag( αt) and update rate βt,KDA updates its state as 
+
+¯St = St−1Dt,St = ¯St + βt(vt − ¯Stkt)k⊤ 
+
+> t
+
+. (3) Gated DeltaNet-2 (GDN2) retains channel-wise decay and decouples the key-side erasure gate bt from the value-side write gate wt :
+
+¯St = St−1Dt,St = ¯St + ( zt − ¯Stet)k⊤ 
+
+> t
+
+,et = bt ⊙ kt, zt = wt ⊙ vt.
+
+(4) This update admits a preconditioned gradient interpretation on the gated learning pair (et, z t). Section A provides fur-ther background on recurrent linear attention and gated delta updates. 2SWGDN a Fixed vs. content-dependent mixing        
+
+> Short conv. SWA
+> Yesterday Alice thanked Bob
+> Alice warmly thanked Bob
+
+b Sliding Window Attention mixer      
+
+> Shared keys ki
+> aQtSWA
+> pseudo query pQ
+> ,iqi+ SiLU
+
+̃ qt    
+
+> aKtSWA
+> pseudo query pK
+> ,iki+ SiLU
+
+̃ kt    
+
+> aVtSWA
+> pseudo query pV
+> ,ivi+ SiLU
+
+̃ vt
+
+c Overlapping windows feed successive updates                                    
+
+> t−
+> Mixed K/V before recurrence
+> 3t−2t−1tt+ 1 t+ 2
+> Window t(̃kt,̃vt)
+> Window t+ 1 (̃kt+ 1 ,̃vt+ 1 )
+> Window t+ 2 (̃kt+ 2 ,̃vt+ 2 )
+> S
+> Recurrent update
+> St−1
+> t
+> St+ 1
+> St+ 2
+
+Figure 1. Sliding-Window Gated DeltaNet (SWGDN). (a) Short convolutions use fixed coefficients at each relative position, whereas pseudo-query mixing can emphasize a token at different offsets. (b) In SWGDN, each head learns one pseudo-query per branch. All three branches score the same projected keys and use their own softmax weights to mix Q, K, or V. Here, i indexes an input token within the sliding window, and t denotes the position at which the mixed output is produced.” (c) A token shared across overlapping windows can contribute to several mixed K/V pairs that feed the original gated updates. 
+
+2.2. Sliding Window Attention 
+
+Sliding Window Attention (SWA)(Beltagy et al.) is a local attention mechanism designed to reduce the computational and memory overhead of standard self-attention in long-sequence modeling. Unlike standard causal self-attention, which allows each query to attend to all preceding tokens, SWA restricts attention to a fixed-size local window. Specif-ically, for the query vector qt at position t, the attention output is defined as 
+
+ot =
+
+> t
+
+X 
+
+> j=max(1 ,t −W+1)
+
+αt,j vj , (5) where the attention weights are computed as 
+
+αt,j = exp( q⊤ 
+
+> t
+
+kj /√dk)
+
+Pti=max(1 ,t −W +1) exp( q⊤ 
+
+> t
+
+ki/√dk) . (6) Here, W denotes the window size, kj and vj represent the key and value vectors at position j, respectively, and dk
+
+is the key dimension. By restricting the attention range of each query, SWA reduces the attention computation com-plexity from O(N 2) to O(N W ) for a sequence of length 
+
+N . Unlike short causal convolutions, which aggregate lo-cal information using fixed convolutional kernels, SWA dynamically assigns attention weights based on query-key similarity, enabling content-dependent interactions within the local window(Han et al., 2021). 
+
+## 3. Sliding Window Gated DeltaNet 
+
+In Gated DeltaNet, short convolutions mix local context into the projected queries, keys, and values before recurrent updates and memory retrieval. From the TTR perspective, the resulting keys and values serve as regression inputs and targets for state updates, making local mixing part of the construction of recurrent training pairs. However, short convolutions assign mixing coefficients according to rela-tive position, independently of the current window content. For example, consider “Yesterday [Alice] [thanked] [Bob]” and “[Alice] warmly [thanked] [Bob].” When constructing the representation at “Bob,” the subject “Alice” provides information about who performed the action, but occupies different relative positions in the two windows. A content-dependent mixer can adjust its weights to emphasize this information as its position changes, whereas a fixed con-volution applies the same coefficients at each relative posi-tion. The construction of recurrent training pairs therefore lacks an explicit mechanism for adapting local aggregation weights to the information present in each window. This motivates content-dependent local selection before recurrent learning. SWGDN replaces the short convolutions on the projected queries, keys, and values with pseudo-query-driven sliding-window attention (Figure 1). Within each causal window, learned branch-specific pseudo-queries score the same pro-jected keys. Each branch uses its resulting attention weights to mix its own projected representations. The mixed query is used for state readout, and the mixed key and value feed 3SWGDN 
+
+the backbone’s original gated update. Because neighboring windows overlap, a token that receives high weights in the K and V branches can contribute to several successive learning pairs. When these pairs remain similar and the effects of decay and gate variation are small, the successive updates can be interpreted as approximate multi-step learning. 
+
+Model variants. The original GDN2 and KDA models use depthwise short convolutions with a kernel size of 4 to mix Q, K, and V. We obtain SWGDN2 and SWKDA, respectively, by replacing these convolutions with pseudo-query sliding-window attention with the same window size of 4. The suffix -G n indicates n channel groups per head in each of the Q, K, and V branches, with one learned pseudo-query per group. 
+
+3.1. Pseudo-Query-Driven Sliding Window Attention 
+
+Let d denote the dimension of each attention head, and let the channels be partitioned into G groups. For each head, the query, key, and value branches independently learn a pseudo-query tensor of shape G × d, with each group associated with a d-dimensional pseudo-query vector. Let pX,g denote the learned pseudo-query for group g in branch X ∈ { Q, K, V }. At time step t, the causal window is Wt = {max(1 , t − W + 1) , . . . , t }. Following Arora et al. (2025), we set W = 4 to match the kernel size of the original short convolution. In the recurrent update, keys serve as regression inputs and determine the directions along which the state is updated. We therefore reuse the projected keys before local mixing to represent candidate tokens for scoring in all three branches. Each branch uses its own pseudo-query to score these can-didates, producing weights for mixing its projected queries, keys, or values. We apply RMS normalization (Zhang & Sennrich, 2019) followed by rotary position embeddings (RoPE) (Su et al., 2024) to the pseudo-queries and projected keys. RoPE makes the scores sensitive to relative offsets within the win-dow. Denoting the transformed pseudo-query and key by 
+
+pX,g t and ki, respectively, we compute the mixing weights as 
+
+aX,g t,i = softmax i∈W t
+
+(pX,g t )⊤ki
+
+√d
+
+!
+
+. (7) Within each branch and group, the same learned pseudo-query is reused as the window advances, while the scores depend on the candidate keys and their relative offsets. A source token can therefore receive high weight in successive windows, with its weight at each step also depending on the other candidates in the window. For branch X, let xgi denote the projected channels belong-ing to group g at position i. The local aggregation for this group is defined as 
+
+exgt = SiLU X
+
+> i∈W t
+
+aX,g t,i xgi
+
+!
+
+, X ∈ { Q, K, V }. (8) Each group shares a single set of attention weights across its d/G channels. The aggregated outputs of all groups are concatenated to obtain the locally mixed Q, K, and V repre-sentations at the current position.When G = 1 , all channels within a head share the same attention weights, whereas 
+
+G = d assigns an independent set of attention weights to each channel. The resulting Q, K, and V representations are subsequently fed into the original recurrent computation. Importantly, the state update rules and chunkwise parallel algorithms of GDN2 and KDA remain unchanged. 
+
+3.2. Local Selection and Approximate Multi-Step Learning 
+
+The sliding window not only determines which local infor-mation is used at each time step, but also allows the same position to contribute to the construction of learning pairs across multiple consecutive steps. Suppose a position within the window contains information considered important by the model. As the window advances, this position can appear in up to W consecutive windows. If the K and V branches consistently assign high attention weights to this position, it can continue to influence the construction of subsequent key-value pairs. Consequently, the recurrent state can learn related associations over multiple time steps, rather than updating its memory only once when the information first appears. From the perspective of Test-Time Regression (TTR), these consecutive updates can be interpreted as approximate multi-step stochastic gradient descent (SGD). Suppose the learn-ing pairs constructed at adjacent time steps are approxi-mately identical: 
+
+(ekt, evt) ≈ (ekt+1 , evt+1 ) ≈ (k⋆, v ⋆). (9) Temporarily ignoring decay and variations in gating, con-secutive Delta Rule updates approximately correspond to performing multiple gradient descent steps on the same regression objective: 
+
+ℓ⋆(S) = 12 ∥Sk ⋆ − v⋆∥22 . (10) In practice, the learning pairs, decay factors, and gating val-ues vary over time. Moreover, the K and V branches do not necessarily assign identical attention weights. Therefore, we interpret this process as approximate multi-step learning 4SWGDN 
+
+over related learning pairs, rather than repeated optimiza-tion of an identical sample. The learnable pseudo-queries provide a mechanism for important information to continu-ously contribute to the construction of learning pairs. In the following analysis, we investigate the variations in adjacent K/V representations and the learning pairs actually formed by the model. 
+
+## 4. How to understand SWGDN 
+
+We first examine local weights across mixers and compare neighboring learning pairs in KDA and GDN2. We then derive when successive KDA updates resemble multi-step gradient descent, compare later writes across backbones, and intervene on repeated source contributions in SWKDA-G1. 
+
+4.1. What Sliding Window Attention Learned? 
+
+Pseudo-queries compute attention weights over keys within a local window, allowing local aggregation to adapt to the input content. We analyze the local mixing weights from the final SWKDA-G1 and SWGDN2-G1 checkpoints trained at the 340M/15B scale, using 160 validation sequences of 2048 tokens each and collecting statistics across all 18 layers. The window size is set to 4, and only complete windows are considered. The results are first averaged across heads and then equally averaged across layers.                                 
+
+> Table 1. Local attention statistics for G1 models at 340M/15B. Model Branch Entropy Max. Current Previous SWKDA-G1 Q0.568 0.800 0.94 0.06 K0.658 0.742 0.62 0.32 V0.608 0.764 0.61 0.35 SWGDN2-G1 Q0.616 0.767 0.70 0.29 K0.712 0.715 0.67 0.27 V0.730 0.705 0.52 0.42
+
+Both models assign substantial attention mass to a few off-sets (Table 1). In SWKDA-G1, the Q branch most often se-lects the current position, while K and V select the previous position more frequently; in SWGDN2-G1, the V branch selects the previous position in 42% of windows. These patterns suggest that the readout query remains largely an-chored to the current token, while K/V mixing can carry information from the same source token into successive writes as the window advances. 
+
+Similarity Between Adjacent Learning Pairs. We com-pare KDA and GDN2 with their respective G1 variants at the final 340M/15B checkpoints. All four models use the same 32 frozen validation sequences and predefined anchors. Each sequence has 2048 tokens and 16 predefined anchors. We report results across all 16 heads in layers 1, 9, and 18. We measure keys after local mixing and L2 normalization and values after local mixing and activation, before the write gate. We measure the difference between vectors using a symmet-ric relative distance and define the joint distance between learning pairs as the maximum of the K and V distances: 
+
+d(x, y ) = 2∥x − y∥2
+
+∥x∥2 + ∥y∥2 + ϵ ,DKV (t, τ ) = max ( d(kt, k t+τ ), d (vt, v t+τ )) .
+
+We average the joint distances within each layer and offset, excluding pairs with near-zero vectors.                                         
+
+> Table 2. Mean joint K/V distances at offsets of 1–3 tokens. Lower distances indicate greater similarity. Layer Offset 1 Offset 2 Offset 3
+> KDA / SWKDA-G1
+> 11.269 / 0.995 1.258 / 1.069 1.249 / 1.058
+> 91.081 / 0.773 1.227 / 0.997 1.268 / 1.065
+> 18 1.237 / 0.689 1.245 / 0.842 1.240 / 0.869
+> GDN2 / SWGDN2-G1
+> 11.168 / 0.677 1.168 / 0.946 1.142 / 1.004
+> 91.128 / 0.770 1.224 / 1.022 1.235 / 1.087
+> 18 0.998 / 0.778 1.075 / 0.962 1.089 / 1.018
+
+Both G1 variants yield lower mean joint K/V distances than their respective baselines at every measured layer and offset (Table 2). Within each variant, the distance is lowest at the one-token offset in all three measured layers. Adjacent windows share three of their four input tokens, and the local attention weights illustrate how the same source token can contribute to successive learning pairs. 
+
+4.2. Similar Learning Pairs and Successive Updates 
+
+KDA employs channel-wise decay and a scalar update rate. Its state update can be written as 
+
+¯St = St−1Dt, St = ¯St + βt(vt − ¯Stkt)k⊤ 
+
+> t
+
+,
+
+where Dt is a diagonal matrix representing channel-wise decay, and βt denotes the update rate. Let rt = vt − ¯Stkt
+
+denote the pre-update residual for the current learning pair. The post-update residual for the same learning pair is then 
+
+rpost  
+
+> t
+
+= vt − Stkt
+
+= (1 − βt∥kt∥22)rt.
+
+When 0 < β t∥kt∥22 < 2, this update reduces the residual magnitude for the current learning pair. If subsequent up-dates use the same learning pair and decay is temporarily ignored, successive updates correspond to performing multi-ple gradient descent steps on the same regression objective. 5SWGDN 
+
+In practice, both the learning pairs and decay factors vary across time steps. Comparing the pre-update residual at the next step with the post-update residual at the current step yields 
+
+rt+1 = vt+1 − StDt+1 kt+1 
+
+= rpost  
+
+> t
+
++ ( vt+1 − vt)
+
+− St(Dt+1 kt+1 − kt).
+
+The second term captures changes in the target, while the third term accounts for the effects of key variations and decay on the prediction. If these deviations are small relative to the residual, the residual encountered by the next update remains close to that left by the previous update. In this case, successive updates can be approximately interpreted as multi-step learning toward related targets. 
+
+4.3. Residual Trajectories on Natural Text 
+
+We compare the final 340M/15B checkpoints of KDA and GDN2 with their respective G1 variants. We evaluate all four models on the same 32 frozen validation sequences of 2048 tokens, with 16 predefined anchors per sequence and all 16 heads in layers 1, 9, and 18. For each checkpoint, we fix its own effective learning pair 
+
+(et, z t) at an anchor t. We use the GDN2 definition above and set et = βtkt and zt = βtvt for KDA. We measure the change from the post-decay state to the post-write state at offset j ≥ 1.
+
+Rt(S) = ∥zt − Se t∥2
+
+∥zt∥2
+
+,
+
+∆Rwrite  
+
+> t
+
+(j) = Rt(St+j ) − Rt( ¯St+j ).
+
+For KDA, a nonzero anchor βt cancels in the normalized residual. We exclude anchors with ∥zt∥2 ≤ 10 −8 and re-play the states in FP64 using inputs captured from a BF16 forward pass. Instrumentation preserves logits bitwise.                                      
+
+> Table 3. Effect of the first write after the anchor ( j= 1 ) on the normalized anchor residual. For each layer, Rate is the percentage of valid head–anchor pairs with ∆Rwrite
+> t(1) <0, and Median is the median of ∆Rwrite
+> t(1) .Layer 1 Layer 9 Layer 18 Model Rate Median Rate Median Rate Median GDN2 25.0 +0 .0173 38.7 +0 .0131 26.2 +0 .0518
+> SWGDN2-G1 31.8 +0 .0595 30.9 +0 .0848 13.7 +0 .1850
+> KDA 18.5 +0 .0258 51.2 −0.0019 30.5 +0 .0389
+> SWKDA-G1 24.3 +0 .0595 62.5 −0.0201 52.6 −0.0036
+
+At the first write after the anchor (Table 3), KDA reduces the anchor residual more frequently than GDN2 at layers 9 and 18 (51.2% vs. 38.7% and 30.5% vs. 26.2%), with lower median changes at both layers. Layer 1 shows the reverse ordering. With G1, the gap widens at layers 9 and 18. The first write reduces the residual more frequently and has a lower me-dian change for SWKDA-G1 than for KDA at those layers. SWGDN2-G1 shows lower reduction rates than GDN2 at the same layers. At offsets 2 and 3, SWKDA-G1’s median write-induced change at layers 9 and 18 is positive, so its clearest improvement is at the first write after the anchor. In SWKDA-G1, removing the anchor token’s contributions to later K/V mixtures reduces the fraction of first subsequent writes that lower the anchor residual from 65.64% to 37.81% at layer 9 (Section E). 
+
+4.4. Decoupled Erase and Write Gates 
+
+The difference between KDA and GDN2 motivates exam-ining the native recurrence in each backbone. At a later position u > t , the write changes the prediction for the anchor by 
+
+(Su − ¯Su)et = ( k⊤ 
+
+> u
+
+et)( zu − ¯Sueu).
+
+The effect on the old association depends on the key overlap and on the direction and magnitude of this change relative to the post-decay anchor residual. In KDA, a single βu
+
+scales both the target and the read from the decayed state, so it scales the correction for fixed ku, vu, and ¯Su. In GDN2, bu changes the key-side read and wu independently changes the value-side target. The resulting correction can change direction even when adjacent ungated K/V pairs are similar (Team et al., 2025; Hatamizadeh et al.). 
+
+## 5. Experiment 
+
+Setup. We compare seven approximately 340M-parameter models across the GDN2 and KDA back-bones (Hatamizadeh et al.; Team et al., 2025). The KDA and GDN2 baselines use width-4 short convolutions on Q/K/V. We evaluate GDN2 with DynamicConv (Sieberling et al., 2026) , SWGDN2 with G1, G16, and G64 grouping and SWKDA with G1 grouping. All models have 18 layers, hidden size 1024, and 16 heads of dimension 64; the MLP width is 2816 for GDN2 and 3488 for KDA. Each model is trained on the same fixed sequence of FineWeb-Edu windows (Penedo et al., 2024) for approximately 15B tokens, with a sequence length of 2048. See Sections B and C for training details and the mixer comparison. 
+
+Language modeling and zero-shot downstream tasks. 
+
+Table 4 reports WikiText-2 perplexity (Merity et al., 2016), and LAMBADA perplexity (Paperno et al., 2016). We also evaluate eight zero-shot tasks(Bisk et al., 2019; Zellers et al., 2019; Sakaguchi et al., 2019; Clark et al., 2018; Mihaylov 6SWGDN 
+
+Table 4. Language modeling and zero-shot reasoning performance of 340M-parameter models trained on 15B tokens from FineWeb.                                                                                                                     
+
+> Model FW-Web ppl Wiki. LMB. LMB. PIQA Hella. Wino. ARC-e ARC-c OBQA SIQA BoolQ Avg.
+> ↓ppl ↓ppl ↓acc ↑acc ↑acc ↑acc ↑acc ↑acc ↑acc ↑acc ↑acc ↑acc ↑
+> GDN2 11.6180 29.6074 32.1497 33.55 66.05 39.20 53.51 56.82 25.26 22.60 39.25 54.80 44.69 GDN2 with DynamicConv 11.4713 28.9051 32.2360 33.11 66.38 39.80 52.57 59.05 26.28 22.40 39.46 50.24 44.52 SWGDN2-G1 11.4657 28.8916 29.9178 33.94 65.51 39.90 52.88 57.07 25.26 22.80 38.74 57.86 45.00 SWGDN2-G16 11.4626 28.9036 30.4465 35.05 66.43 39.80 51.22 58.96 23.63 21.40 39.00 58.96 44.93 SWGDN2-G64 11.4473 29.1324 31.9430 33.96 65.72 39.63 53.04 56.65 25.51 22.80 38.79 59.05 45.15 KDA 11.1157 27.4184 28.8534 34.50 67.41 41.60 52.49 60.52 26.11 23.40 38.64 54.83 45.62 SWKDA-G1 10.9243 27.0141 27.2252 36.77 67.19 41.81 53.35 61.03 26.96 23.20 37.41 57.92 46.11
+
+Table 5. RULER needle-in-a-haystack retrieval accuracy (%). S-NIAH-3 uses UUID targets and MK-NIAH-1 uses four keys. 
+
+## S-NIAH-1 S-NIAH-2 S-NIAH-3 MK-NIAH-1 Model 1K 2K 4K 8K 1K 2K 4K 8K 1K 2K 4K 1K 2K 4K Avg. GDN2 99.4 94.4 56.8 18.0 62.0 47.8 27.2 9.6 6.0 5.6 3.0 16.8 19.2 24.0 35.0 GDN2 + Dyn 100.0 93.6 37.4 15.4 49.6 64.8 23.2 12.0 1.0 1.0 0.0 24.8 22.6 15.2 32.9 SWGDN2-G1 99.8 98.4 57.6 19.6 99.4 86.2 25.8 10.4 9.4 1.6 0.6 18.8 21.2 15.6 40.3 SWGDN2-G16 98.4 72.0 22.6 12.2 98.6 87.2 50.2 13.2 6.8 2.6 0.8 21.4 22.2 23.6 38.0 SWGDN2-G64 99.6 98.6 87.8 38.6 99.6 83.8 33.6 7.2 0.0 0.8 0.4 22.8 21.2 20.6 43.9 
+
+## KDA 100.0 98.8 69.2 17.8 99.2 61.0 16.4 6.8 14.4 2.0 5.2 20.6 15.0 17.0 38.8 SWKDA-G1 99.8 99.0 73.4 20.4 98.4 94.4 16.2 15.4 16.8 13.6 0.6 22.2 20.6 20.2 43.6 et al., 2018; Sap et al., 2019; Clark et al., 2019), reporting length-normalized accuracy for HellaSwag and accuracy for the other tasks. All sliding-window variants reduce perplexity on the language-modeling measures relative to their respective baselines. 
+
+Synthetic needle-in-a-haystack tasks. Table 5 reports four needle-in-a-haystack variants from RULER (Hsieh et al., 2024) at context lengths of 1K–8K, depending on the task. All SWGDN variants outperform their respec-tive baselines on average across the 14 RULER settings. SWGDN2-G1 improves S-NIAH-2 accuracy at 1K from 62.0% to 99.4% over GDN2, while SWGDN2-G64 im-proves S-NIAH-1 at 4K from 56.8% to 87.8%. All sliding-window attention variants achieved better average perfor-mance than the baseline. 
+
+Generative recall tasks. Table 6 reports six recall-intensive tasks: SWDE, SQuAD-completion, FDA, Trivi-aQA, Natural Questions, and DROP. The evaluation follows the recall-task setting studied by Arora et al. (2024c). We score generated continuations by case-insensitive reference-answer substring match and report an unweighted six-task average. G1 increases the average from 19.36% to 20.23% on GDN2 and from 19.91% to 21.63% on KDA. Compared with KDA, SWKDA-G1 gains 4.41 and 4.62 percentage points on SWDE and FDA, respectively. 
+
+Table 6. Accuracy on real-world retrieval tasks. Dyn. denotes DynamicConv. G1, G16, and G64 are sliding-window variants of the indicated backbone. GDN2 backbone KDA backbone Task GDN2 +Dyn. G1 G16 G64 KDA G1 SWDE 16.92 15.03 16.29 17.19 15.48 15.66 20.07 
+
+SQuAD 24.66 24.20 26.64 23.59 25.03 26.07 26.41 FDA 3.18 2.45 3.18 2.27 2.27 3.18 7.80 
+
+TQA 44.91 46.45 47.45 46.03 47.16 47.51 48.76 
+
+NQ 8.08 8.65 8.49 8.90 8.20 8.55 8.90 
+
+DROP 18.40 18.35 19.31 16.29 18.88 18.50 17.82 Avg. 19.36 19.19 20.23 19.05 19.50 19.91 21.63 
+
+Training efficiency. We benchmark full training steps on one NVIDIA RTX 6000D. Each step includes forward and backward passes and an optimizer update. Figures 2 and 3 report throughput and peak allocated memory, respectively. At batch size 16 and length 2K, SWGDN2-G1 and SWKDA-G1 attain 85.3% and 83.5% of their respective baselines’ throughput with similar peak allocations. At batch size 1 and length 32K, their peak allocations increase by approximately 2.24 GiB relative to the respective baselines. 
+
+Inference efficiency. Table 7 reports prefill latency and the total latency of prefill followed by an equal number of cached decoding steps. On one RTX 6000D with batch size 1, SWGDN2 variants have lower measured total latency 7SWGDN 16 × 2K 8 × 4K 4 × 8K 2 × 16K 1 × 32K 
+
+> Batch size × sequence length
+> 010 20 30 40 50 60
+> Training throughput (K tokens/s)
+> Transformer GDN2 SWGDN2-G1 SWGDN2-G16 SWGDN2-G64 KDA SWKDA-G1
+
+Figure 2. Training throughput on a NVIDIA RTX 6000D GPU. 16 × 2K 8 × 4K 4 × 8K 2 × 16K 1 × 32K 
+
+> Batch size × sequence length
+> 010 20 30 40 50 60 70 80
+> Peak allocated memory (GiB)
+> Transformer GDN2 SWGDN2-G1 SWGDN2-G16 SWGDN2-G64 KDA SWKDA-G1
+
+Figure 3. Peak Allocated Memory. 
+
+than GDN2 at all tested lengths. At 4K, SWGDN2-G1 takes 80.888 s, compared with 92.005 s for GDN2, a reduction of 12.1%. The three SWGDN2 grouping settings have similar total latencies at 4K, ranging from 80.561 to 81.160 s. All measurements use FP32 weights with BF16 autocast. 
+
+Table 7. Prefill and prefill plus equal-length cached decode latency (s) 
+
+.
+
+Model 1K 2K 4K Prefill (s) GDN2 0.044 0.044 0.045 GDN2 + DynamicConv 0.042 0.042 0.043 SWGDN2-G1 0.038 0.038 0.039 SWGDN2-G16 0.038 0.039 0.039 SWGDN2-G64 0.038 0.038 0.039 KDA 0.041 0.042 0.042 SWKDA-G1 0.034 0.034 0.036 Prefill + decode (s) GDN2 22.988 45.707 92.005 GDN2 + DynamicConv 26.304 52.468 106.960 SWGDN2-G1 21.278 40.279 80.888 SWGDN2-G16 20.235 41.101 81.160 SWGDN2-G64 20.243 40.371 80.561 KDA 19.231 38.751 78.871 SWKDA-G1 16.663 33.718 66.919 
+
+## 6. Related Work 
+
+Multi-sample memory updates. From a test-time regres-sion perspective, recurrent memory updates can be inter-preted as learning key–value associations from context. DeltaProduct (Siems et al., 2025) extends DeltaNet by con-structing multiple key–value pairs for each token and apply-ing multiple sequential updates, increasing the expressivity of the state transition. ATLAS (Behrouz et al., 2025) takes a different approach: its Ω-rule incorporates a weighted sum of losses over a local context into the memory optimization objective. In contrast, SWGDN mixes local representations before constructing the learning pair used by each time step, while retaining the original recurrent update.Due to the over-lap between adjacent windows and the dynamic selectivity of SWA, the key–value (KV) pair associated with a given token can receive high attention weights across multiple time steps, which makes the resulting KV pairs more likely to exhibit similarity across subsequent time steps. These up-dates can be interpreted as learning from related examples, subject to the effects of gating and decay. 
+
+Combining local and linear attention. Prior work com-bines local attention with recurrent or linear attention to cap-ture both nearby and longer-range information. Inter-layer hybrids allocate different layers to local attention and recur-rent sequence mixing (Yang et al., 2025). Intra-layer designs instead combine the two within a layer: LoLCATs (Zhang et al., 2025) augments linear attention with sliding-window softmax attention, while Native Hybrid Attention (Du et al., 2025) applies attention over both local tokens and recur-rently maintained memory slots. SWGDN explores a com-plementary integration point: local attention first mixes Q/K/V representations, which are then passed to the orig-inal linear recurrent computation, rather than providing a separate local output to be combined with the recurrent output. This design lets local selection influence the learn-ing pairs presented to the recurrent memory. It also points toward a broader exploration of how local attention and recurrent memory can be integrated across representation construction, state updates, and information retrieval. 
+
+## 7. Conclusion 
+
+We propose SWGDN, which replaces short convolutions with pseudo-query-driven sliding-window attention for content-dependent Q/K/V mixing while preserving the orig-inal recurrence. In 340M GDN2 and KDA models, this change lowers perplexity and improves performance on downstream tasks. Overlapping windows let the same token contribute to successive learning pairs. In SWKDA-G1, in-tervening on these contributions shows that they can help successive writes reinforce an earlier association, with the largest effect at the first subsequent write. 8SWGDN 
+
+## References 
+
+Arora, A., Rathi, N., Roashan Selvam, N., Csord´ as, R., Ju-rafsky, D., and Potts, C. Mechanistic evaluation of Trans-formers and state space models. arXiv:2505.15105, 2025. URL https://arxiv.org/abs/2505.15105 .Arora, S., Eyuboglu, S., Timalsina, A., Johnson, I., Poli, M., Zou, J. Y., Rudra, A., and R´ e, C. Zoology: Measuring and improving recall in efficient language models. In International Conference on Learning Rep-resentations , 2024a. URL https://proceedings. iclr.cc/paper_files/paper/2024/hash/ 448fc91f669c15d10364ee01d512cc10-Abstract-Conference. html .Arora, S., Eyuboglu, S., Zhang, M., Timalsina, A., Al-berti, S., Zou, J., Rudra, A., and R´ e, C. Simple linear attention language models balance the recall-throughput tradeoff. In Proceedings of the 41st International Con-ference on Machine Learning , volume 235 of Proceed-ings of Machine Learning Research , pp. 1763–1840. PMLR, 2024b. URL https://proceedings.mlr. press/v235/arora24a.html .Arora, S., Timalsina, A., Singhal, A., Spector, B., Eyuboglu, S., Zhao, X., Rao, A., Rudra, A., and R´ e, C. Just read twice: Closing the recall gap for recurrent language mod-els. arXiv preprint arXiv:2407.05483 , 2024c. URL 
+
+https://arxiv.org/abs/2407.05483 .Behrouz, A., Li, Z., Kacham, P., Daliri, M., Deng, Y., Zhong, P., Razaviyayn, M., and Mirrokni, V. Atlas: Learning to optimally memorize the context at test time, 2025. URL 
+
+https://arxiv.org/abs/2505.23735 .Beltagy, I., Peters, M. E., and Cohan, A. Longformer: The long-document transformer. URL http://arxiv. org/abs/2004.05150 .Bisk, Y., Zellers, R., Bras, R. L., Gao, J., and Choi, Y. Piqa: Reasoning about physical commonsense in natural language, 2019. URL https://arxiv.org/abs/ 1911.11641 .Choromanski, K., Likhosherstov, V., Dohan, D., Song, X., Gane, A., Sarlos, T., Hawkins, P., Davis, J., Mohiuddin, A., Kaiser, L., et al. Rethinking attention with performers. 
+
+arXiv preprint arXiv:2009.14794 , 2020. URL https: //arxiv.org/abs/2009.14794 .Clark, C., Lee, K., Chang, M.-W., Kwiatkowski, T., Collins, M., and Toutanova, K. Boolq: Exploring the surprising difficulty of natural yes/no questions, 2019. URL https: //arxiv.org/abs/1905.10044 .Clark, P., Cowhey, I., Etzioni, O., Khot, T., Sabharwal, A., Schoenick, C., and Tafjord, O. Think you have solved question answering? try arc, the ai2 reasoning challenge, 2018. URL https://arxiv.org/abs/ 1803.05457 .Du, J., Hu, J., Zhang, T., Sun, W., and Cheng, Y. Na-tive hybrid attention for efficient sequence modeling. 
+
+arXiv preprint arXiv:2510.07019 , 2025. URL https: //arxiv.org/abs/2510.07019 .Gu, A. and Dao, T. Mamba: Linear-time sequence mod-eling with selective state spaces, 2024. URL https: //arxiv.org/abs/2312.00752 .Han, Q., Fan, Z., Dai, Q., Sun, L., Cheng, M.-M., Liu, J., and Wang, J. On the connection between local at-tention and dynamic depth-wise convolution. arXiv preprint arXiv:2106.04263 , 2021. URL https:// arxiv.org/abs/2106.04263 .Hatamizadeh, A., Choi, Y., and Kautz, J. Gated DeltaNet-2: Decoupling erase and write in linear attention. URL 
+
+http://arxiv.org/abs/2605.22791 .Hsieh, C.-P., Sun, S., Kriman, S., Acharya, S., Rekesh, D., Jia, F., Zhang, Y., and Ginsburg, B. RULER: What’s the real context size of your long-context language mod-els? In Conference on Language Modeling , 2024. URL 
+
+https://arxiv.org/abs/2404.06654 .Jelassi, S., Brandfonbrener, D., Kakade, S. M., and Malach, E. Repeat after me: Transformers are bet-ter than state space models at copying. In Pro-ceedings of the 41st International Conference on Ma-chine Learning , volume 235 of Proceedings of Ma-chine Learning Research , pp. 21502–21521. PMLR, 2024. URL https://proceedings.mlr.press/ v235/jelassi24a.html .Kasai, J., Peng, H., Zhang, Y., Yogatama, D., Ilharco, G., Pappas, N., Mao, Y., Chen, W., and Smith, N. A. Finetun-ing pretrained transformers into RNNs. In Proceedings of the 2021 Conference on Empirical Methods in Natural Language Processing , pp. 10630–10643. Association for Computational Linguistics, 2021. doi: 10.18653/v1/2021. emnlp-main.830. URL https://aclanthology. org/2021.emnlp-main.830/ .Katharopoulos, A., Vyas, A., Pappas, N., and Fleuret, F. Transformers are RNNs: Fast autoregressive transform-ers with linear attention. URL http://arxiv.org/ abs/2006.16236 .Merity, S., Xiong, C., Bradbury, J., and Socher, R. Pointer sentinel mixture models, 2016. URL https://arxiv. org/abs/1609.07843 .9SWGDN 
+
+Mihaylov, T., Clark, P., Khot, T., and Sabharwal, A. Can a suit of armor conduct electricity? a new dataset for open book question answering, 2018. URL https:// arxiv.org/abs/1809.02789 .Oswald, J. v., Scherrer, N., Kobayashi, S., Versari, L., Yang, S., Mittal, S., Schlegel, M., Maile, K., Schimpf, Y., Sieberling, O., Meulemans, A., Saurous, R. A., Lajoie, G., Frenkel, C., Pascanu, R., Arcas, B. A. y., and Sacra-mento, J. MesaNet: Sequence modeling by locally op-timal test-time training. URL http://arxiv.org/ abs/2506.05233 .Paperno, D., Kruszewski, G., Lazaridou, A., Pham, Q. N., Bernardi, R., Pezzelle, S., Baroni, M., Boleda, G., and Fern´ andez, R. The LAMBADA dataset: Word pre-diction requiring a broad discourse context. In Pro-ceedings of the 54th Annual Meeting of the Associ-ation for Computational Linguistics , pp. 1525–1534, 2016. doi: 10.18653/v1/P16-1144. URL https: //aclanthology.org/P16-1144/ .Penedo, G., Kydl´ ıˇ cek, H., allal, L. B., Lozhkov, A., Mitchell, M., Raffel, C., Werra, L. V., and Wolf, T. The fineweb datasets: Decanting the web for the finest text data at scale, 2024. URL https://arxiv.org/abs/ 2406.17557 .Peng, B., Alcaide, E., Anthony, Q., Albalak, A., Arcadinho, S., Biderman, S., Cao, H., Cheng, X., Chung, M., Grella, M., GV, K. K., He, X., Hou, H., Lin, J., Kazienko, P., Kocon, J., Kong, J., Koptyra, B., Lau, H., Mantri, K. S. I., Mom, F., Saito, A., Song, G., Tang, X., Wang, B., Wind, J. S., Wozniak, S., Zhang, R., Zhang, Z., Zhao, Q., Zhou, P., Zhou, Q., Zhu, J., and Zhu, R.-J. Rwkv: Reinventing rnns for the transformer era, 2023. URL 
+
+https://arxiv.org/abs/2305.13048 .Peng, H., Pappas, N., Yogatama, D., Schwartz, R., Smith, N. A., and Kong, L. Random feature attention. In 
+
+International Conference on Learning Representations ,2021. URL https://openreview.net/forum? id=QtTKTdVrFBB .Qin, Z., Yang, S., Sun, W., Shen, X., Li, D., Sun, W., and Zhong, Y. HGRN2: Gated linear RNNs with state expansion. In Conference on Language Modeling ,2024. URL https://openreview.net/forum? id=y6SqbJfCSk .Sakaguchi, K., Bras, R. L., Bhagavatula, C., and Choi, Y. Winogrande: An adversarial winograd schema challenge at scale, 2019. URL https://arxiv.org/abs/ 1907.10641 .Sap, M., Rashkin, H., Chen, D., LeBras, R., and Choi, Y. Socialiqa: Commonsense reasoning about social in-teractions, 2019. URL https://arxiv.org/abs/ 1904.09728 .Schlag, I., Irie, K., and Schmidhuber, J. Linear transformers are secretly fast weight programmers. URL http:// arxiv.org/abs/2102.11174 .Sieberling, O., Runwal, B., Panda, R., and Kim, Y. Dynamic short convolutions improve transformers, 2026. URL 
+
+https://arxiv.org/abs/2606.03825 .Siems, J., Carstensen, T., Zela, A., Hutter, F., Pontil, M., and Grazzi, R. DeltaProduct: Improving state-tracking in linear RNNs via Householder products. In Advances in Neural Information Processing Systems , 2025. URL 
+
+https://arxiv.org/abs/2502.10297 .Su, J., Ahmed, M., Lu, Y., Pan, S., Bo, W., and Liu, Y. RoFormer: Enhanced transformer with rotary position embedding. Neurocomputing , 568:127063, 2024. doi: 10.1016/j.neucom.2023.127063. Sun, Y., Dong, L., Huang, S., Ma, S., Xia, Y., Xue, J., Wang, J., and Wei, F. Retentive network: A successor to transformer for large language models, 2023. URL 
+
+https://arxiv.org/abs/2307.08621 .Team, K., Zhang, Y., Lin, Z., Yao, X., Hu, J., Meng, F., Liu, C., Men, X., Yang, S., Li, Z., Li, W., Lu, E., Liu, W., Chen, Y., Xu, W., Yu, L., Wang, Y., Fan, Y., Zhong, L., Yuan, E., Zhang, D., Zhang, Y., Liu, T. Y., Wang, H., Fang, S., He, W., Liu, S., Li, Y., Su, J., Qiu, J., Pang, B., Yan, J., Jiang, Z., Huang, W., Yin, B., You, J., Wei, C., Wang, Z., Hong, C., Chen, Y., Chen, G., Wang, Y., Zheng, H., Wang, F., Liu, Y., Dong, M., Zhang, Z., Pan, S., Wu, W., Wu, Y., Guan, L., Tao, J., Fu, G., Xu, X., Wang, Y., Lai, G., Wu, Y., Zhou, X., Yang, Z., and Du, Y. Kimi linear: An expressive, efficient attention architecture, 2025. URL 
+
+https://arxiv.org/abs/2510.26692 .Tumma, N., Loo, N., and Rus, D. Preconditioned DeltaNet: Curvature-aware sequence modeling for linear recurrences. URL http://arxiv.org/abs/2604. 21100 .Vaswani, A., Shazeer, N., Parmar, N., Uszkoreit, J., Jones, L., Gomez, A. N., Kaiser, L. u., and Polosukhin, I. Attention is all you need. In Guyon, I., Luxburg, U. V., Bengio, S., Wallach, H., Fergus, R., Vishwanathan, S., and Garnett, R. (eds.), Advances in Neural Information Processing Systems , volume 30. Curran Associates, Inc., 2017. URL https://proceedings.neurips. cc/paper_files/paper/2017/file/ 3f5ee243547dee91fbd053c1c4a845aa-Paper. pdf .10 SWGDN 
+
+von Oswald, J., Schlegel, M., Meulemans, A., Kobayashi, S., Niklasson, E., Zucchet, N., Scherrer, N., Miller, N., Sandler, M., y Arcas, B. A., Vladymyrov, M., Pascanu, R., and Sacramento, J. Uncovering mesa-optimization algo-rithms in transformers, 2024. URL https://arxiv. org/abs/2309.05858 .Wang, K. A., Shi, J., and Fox, E. B. Test-time regression: a unifying framework for designing sequence models with associative memory. 27(169):1–41. ISSN 1533-7928. URL http://jmlr.org/papers/v27/ 25-0903.html .Wen, K., Dang, X., and Lyu, K. RNNs are not transformers (yet): The key bottleneck on in-context retrieval. In International Conference on Learning Represen-tations , 2025. URL https://proceedings. iclr.cc/paper_files/paper/2025/hash/ 79dc391a2c1067e9ac2b764e31a60377-Abstract-Conference. html .Wu, F., Fan, A., Baevski, A., Dauphin, Y. N., and Auli, M. Pay less attention with lightweight and dynamic con-volutions, 2019. URL https://arxiv.org/abs/ 1901.10430 .Yang, S., Wang, B., Zhang, Y., Shen, Y., and Kim, Y. Par-allelizing linear transformers with the delta rule over sequence length. URL http://arxiv.org/abs/ 2406.06484 .Yang, S., Wang, B., Shen, Y., Panda, R., and Kim, Y. Gated linear attention transformers with hardware-efficient train-ing, 2024. URL https://arxiv.org/abs/2312. 06635 .Yang, S., Kautz, J., and Hatamizadeh, A. Gated delta net-works: Improving mamba2 with delta rule, 2025. URL 
+
+https://arxiv.org/abs/2412.06464 .Zellers, R., Holtzman, A., Bisk, Y., Farhadi, A., and Choi, Y. Hellaswag: Can a machine really finish your sentence?, 2019. URL https://arxiv.org/abs/ 1905.07830 .Zhang, B. and Sennrich, R. Root mean square layer normalization. In Advances in Neural In-formation Processing Systems , volume 32, 2019. URL https://proceedings.neurips. cc/paper_files/paper/2019/hash/ 1e8a19426224ca89e83cef47f1e7f53b-Abstract. html .Zhang, M., Arora, S., Chalamala, R., Wu, A., Spector, B., Singhal, A., Ramesh, K., and R´ e, C. LoLCATs: On low-rank linearizing of large language models. In Inter-national Conference on Learning Representations , 2025. URL https://arxiv.org/abs/2410.10254 .11 SWGDN 
+
+## A. Linear Attention 
+
+This section outlines the development of recurrent linear attention from additive state updates to the gated delta rules used by our backbones. These models address related questions about memory and efficient computation, but do not form a single chronological chain of direct successors. We use the main-text convention St ∈ Rdv ×dk , with column-vector queries and keys in Rdk and values in Rdv .
+
+A.1. From kernel attention to a recurrent state 
+
+In causal softmax attention, each query reads a weighted combination of the values at all preceding positions. Explicitly evaluating all query–key interactions requires quadratic work in sequence length. Kernel linear attention instead uses a similarity of the form κ(q0 
+
+> t
+
+, k 0 
+
+> i
+
+) = ϕ(q0 
+
+> t
+
+)⊤ϕ(k0 
+
+> i
+
+), where ϕ maps inputs to a finite-dimensional feature space. Writing 
+
+qt = ϕ(q0 
+
+> t
+
+) and kt = ϕ(k0 
+
+> t
+
+), associativity gives (Katharopoulos et al.) 
+
+ot =
+
+Pti=1 vi κ(q0 
+
+> t
+
+, k 0 
+
+> i
+
+)
+
+Pti=1 κ(q0 
+
+> t
+
+, k 0 
+
+> i
+
+) = Ctqt
+
+n⊤ 
+
+> t
+
+qt
+
+,Ct = Ct−1 + vtk⊤ 
+
+> t
+
+, nt = nt−1 + kt, C0 = 0 , n0 = 0 .
+
+The expression assumes a nonzero denominator. With fixed feature dimensions, the state occupies O(dv dk + dk) space and each recurrent update and readout takes O(dv dk) work, independent of prefix length. These statements concern dependence on sequence length; state size and work still depend on the feature and value dimensions. The feature map determines the kernel, and a finite-dimensional feature map is not in general an exact representation of the softmax kernel(Arora et al., 2024a;b; Jelassi et al., 2024; Wen et al., 2025). 
+
+A.2. Additive memory and fast weights 
+
+In the unnormalized form, Ct is a matrix-valued memory read by ot = Ctqt. Each outer product vtk⊤ 
+
+> t
+
+adds an association between a key and a value, so a later query retrieves a superposition of the stored values weighted by its similarity to their keys. This connects linear attention to fast-weight memory, whose state changes with the input sequence while the parameters that produce the keys and values are learned across training examples (Schlag et al.). The memory has a fixed size, however, and different associations share its entries. A write can therefore affect the readout of other, nonorthogonal keys. In addition, the additive rule writes vtk⊤ 
+
+> t
+
+without checking what the existing state already predicts for kt. Repeated or conflicting associations can accumulate rather than explicitly correct an earlier mapping. These observations motivate both mechanisms that control state retention and updates that use the current memory prediction. 
+
+A.3. Forgetting and data-dependent gating 
+
+One way to control the influence of earlier tokens is to decay the state before adding the next association. In a scalar-decay example, St = αtSt−1 + vtk⊤ 
+
+> t
+
+. Retentive networks use retention with fixed decay factors across different timescales, while gated linear attention introduces input-dependent gates and a hardware-efficient chunkwise implementation (Sun et al., 2023; Yang et al., 2024). Finer-grained gates can control retention along state dimensions. RWKV and selective state-space models, including Mamba, are related recurrent sequence-modeling approaches that also use mechanisms for controlling state evolution, although their parameterizations and architectures differ (Peng et al., 2023; Gu & Dao, 2024). Decay controls how much old state is retained before a new write. By itself, it does not use the current key to calculate and correct the state’s prediction for that association. The delta rule provides a complementary mechanism for such a correction. 
+
+A.4. DeltaNet and test-time regression 
+
+The delta rule treats the state as a fast regression model: a key is an input, its value is a target, and a query reads the resulting model (Schlag et al.; Wang et al.). For the current pair, define ℓt(S) = 12 ∥Sk t − vt∥22. A gradient step from the preceding state gives (Yang et al.) 
+
+St = St−1 − βt∇S ℓt(St−1)= St−1 + βt(vt − St−1kt)k⊤ 
+
+> t
+
+.
+
+12 SWGDN 
+
+The state first predicts the value at kt and then writes a correction proportional to the residual. For a unit-norm key, the residual on this pair is multiplied by 1 − βt; with βt = 1 , the immediate post-update state satisfies Stkt = vt. Subsequent updates can still change this association when their keys are not orthogonal to kt.The regression perspective also clarifies the difference from additive memory. For the unnormalized prefix loss Lt(S) = 
+
+> 12
+
+Pti=1 ∥Sk i − vi∥22, one unit-size batch gradient step from S = 0 gives Pti=1 vik⊤ 
+
+> i
+
+. DeltaNet instead carries its state forward and updates it sequentially using the current residual. Other approaches modify the regression procedure; for example, PGDN uses a history-dependent preconditioner to adjust the update direction (Tumma et al.). 
+
+A.5. Gated DeltaNet and Kimi Delta Attention 
+
+Gated DeltaNet combines state decay with a delta update, allowing the model to control retention and correct the current association in the same recurrence (Yang et al., 2025). With scalar decay αt, its update can be written as 
+
+¯St = αtSt−1,St = ¯St + βt(vt − ¯Stkt)k⊤ 
+
+> t
+
+.
+
+The residual is evaluated against the decayed state. Thus decay changes the memory presented to the correction step, while the delta term adjusts the mapping along the current key direction. Kimi Delta Attention (KDA), a module in the Kimi Linear architecture, extends this design with channel-wise decay on the key dimension (Team et al., 2025). In our convention, ¯St = St−1 Diag( αt), where αt ∈ Rdk , followed by the same scalar-gated delta update above. The vector decay permits different key-space coordinates to retain different amounts of the previous state. KDA and Gated DeltaNet both couple the strengths of the correction’s erase and write components through the scalar βt.
+
+A.6. GDN2: decoupled erase and write 
+
+Gated DeltaNet-2 (GDN2) retains channel-wise decay while separating the controls for reading old content and writing a new value (Hatamizadeh et al.). Let bt ∈ Rdk be the erase gate and wt ∈ Rdv the write gate. Its update is 
+
+¯St = St−1 Diag( αt),et = bt ⊙ kt, zt = wt ⊙ vt,St = ¯St + ( zt − ¯Stet)k⊤ 
+
+> t
+
+.
+
+The erase gate changes the key coordinates used to read the old state, whereas the write gate changes the value components supplied to the update. The outer-product direction remains kt. If both gates are tied to the same scalar βt, the update reduces to the KDA form. For positive erase gates, the update also admits a preconditioned-gradient interpretation under a gated regression loss, as noted in the main text; this interpretation does not change the native recurrence. 
+
+## B. Experimental Configuration 
+
+Architecture. Table 8 reports the architecture and exact parameter count of each 340M model. All models use a vocabulary of 32,000 tokens and a causal width-4 mixer on projected Q, K, and V. The SW variants use 1, 16, or 64 groups per head and branch, corresponding to 64, 4, or 1 payload channels per group. The DynamicConv implementation uses a rank-26 kernel generator for each branch. 
+
+Data and optimization. We train all seven 340M models on FineWeb-Edu for 57,221 optimizer steps (approximately 15B tokens), with 128 sequences of 2,048 tokens per step. We use AdamW with (β1, β 2) = (0 .9, 0.95) , weight decay 0.1, gradient-norm clipping at 1.0, and a peak learning rate of 4 × 10 −4. We linearly warm up for the first 1% of steps and then use cosine decay to 4 × 10 −5. Training uses BF16 autocast with FP32 parameters. 13 SWGDN 
+
+Table 8. Model configurations for the 340M experiments. The key and value dimensions dk and dv are per head. State size is the recurrent state shape H × dv × dk per layer and sequence, where H is the head count. Model Depth Heads dk dv dmodel dMLP State size Local mixer Parameters GDN2 18 16 64 64 1,024 2,816 16 × 64 × 64 Depthwise conv. 339,511,712 GDN2 with DynamicConv 18 16 64 64 1,024 2,816 16 × 64 × 64 DynamicConv ( R = 26 ) 346,700,192 SWGDN2-G1 18 16 64 64 1,024 2,816 16 × 64 × 64 SWA G = 1 339,345,824 SWGDN2-G16 18 16 64 64 1,024 2,816 16 × 64 × 64 SWA G = 16 340,175,264 SWGDN2-G64 18 16 64 64 1,024 2,816 16 × 64 × 64 SWA G = 64 342,829,472 KDA 18 16 64 64 1,024 3,488 16 × 64 × 64 Depthwise conv. 339,216,800 SWKDA-G1 18 16 64 64 1,024 3,488 16 × 64 × 64 SWA G = 1 339,050,912 
+
+## C. A Banded-Matrix View of Local Mixing 
+
+C.1. The window defines the matrix support 
+
+Let xt,c be the projected payload in channel c of one Q, K, or V branch, and collect its values over a sequence of length T in 
+
+xc. Before the local activation, mixing along time can be written as 
+
+mc = M (c)xc, mt,c =
+
+> t
+
+X 
+
+> j=max(1 ,t −W+1)
+
+M (c) 
+
+> t,j
+
+xj,c .
+
+Row t collects the coefficients used at output position t, and column j indexes a source position. A causal window of width 
+
+W allows entries on the main diagonal and the first W − 1 subdiagonals. The main diagonal corresponds to the current token. For T = 6 and W = 3 , the allowed entries are marked by stars. 
+
+
+
+∗ 0 0 0 0 0
+
+∗ ∗ 0 0 0 0
+
+∗ ∗ ∗ 0 0 00 ∗ ∗ ∗ 0 00 0 ∗ ∗ ∗ 00 0 0 ∗ ∗ ∗
+
+
+
+.
+
+The band determines which source positions can contribute to each output. The mixer determines which entries share parameters, how the entries depend on the input, and whether they are normalized. We use W = 3 to illustrate the matrices and W = 4 in the main experiments. 
+
+C.2. From shared diagonals to input-dependent rows Depthwise short convolution. A short convolution copies the same learned coefficient wc,δ along the diagonal for relative offset δ = t − j. In the example above, the resulting matrix for channel c is 
+
+C(c) =
+
+
+
+wc, 0 0 0 0 0 0
+
+wc, 1 wc, 0 0 0 0 0
+
+wc, 2 wc, 1 wc, 0 0 0 00 wc, 2 wc, 1 wc, 0 0 00 0 wc, 2 wc, 1 wc, 0 00 0 0 wc, 2 wc, 1 wc, 0
+
+
+
+.
+
+This is a causal banded Toeplitz matrix per channel. After training, its signed coefficients are fixed across sequences. The first W − 1 rows have fewer valid entries, matching left zero padding. 
+
+Current-token dynamic convolution. A dynamic kernel generator can vary the entry on the same diagonal from one row to the next. In our rank-26 implementation (Sieberling et al., 2026), each branch fills row t using the current layer input ht.For every valid offset, 
+
+M (c) 
+
+> t,t −δ
+
+= Iδ + bc,δ + u⊤ 
+
+> c,δ
+
+Dh t.
+
+14 SWGDN 
+
+Here D projects ht into the rank-26 space, uc,δ is a learned vector in that space, and bc,δ is the static kernel component. The indicator Iδ is one at offset zero and adds the current payload as a residual connection. The generator emits signed, unnormalized coefficients. Candidate payloads contribute through the weighted sum after the coefficients have been computed. 
+
+Sliding-window attention. Attention fills each allowed entry by scoring its corresponding source position. A softmax over the valid entries of each row gives the coefficient matrix 
+
+A(H) = 
+
+
+
+a1,1 0 0 0 0 0
+
+a2,1 a2,2 0 0 0 0
+
+a3,1 a3,2 a3,3 0 0 00 a4,2 a4,3 a4,4 0 00 0 a5,3 a5,4 a5,5 00 0 0 a6,4 a6,5 a6,6
+
+
+
+,
+
+where H is the sequence of layer inputs. The band permits the same connections as the convolution. Its entries generally vary along each diagonal, and every row sums to one. Standard sliding-window attention computes each score using the projected query at t and the projected key at j. SWGDN uses a learned pseudo-query for each branch and channel group, and scores each candidate with the projected key from that position. 
+
+C.3. What supplies the query and the keys? 
+
+To connect the formulas, fix one branch, head, and channel or group. Let Kt stack the row vectors used for matching, one per valid offset in row t of the banded matrix. Before any attention scaling or softmax, the row of matching scores is 
+
+rt = q⊤ 
+
+> t
+
+K⊤ 
+
+> t
+
+, using a column vector qt. Short convolution uses qt = 1 and puts the learned offset scalars in Kt. Dynamic convolution uses qt = Dh t and puts the learned offset vectors in Kt. The product yields the dynamic term before adding the static kernel and residual. Standard QK attention derives both operands from the input. The pseudo-query mixer uses a learned direction and input-dependent candidate keys. In SWGDN, let ¯pX,g and ¯kt−δ be the learned pseudo-query and the candidate’s pre-mixing key RMS normalization. For branch X and group g, the logit for offset δ is 
+
+rX,g t,δ = (Rδ ¯pX,g )⊤ ¯kt−δ
+
+√d = (¯ pX,g )⊤R⊤ 
+
+> δ
+
+¯kt−δ
+
+√d .
+
+Here Rδ is the relative RoPE rotation with base 10,000. The second expression places the rotation on the key side, so the matching row of Kt is (R⊤ 
+
+> δ
+
+¯kt−δ )⊤. Each group uses the full key of its head to score candidates, even when it mixes only one payload channel. All three branches share the pre-mixing keys. Each branch applies its own group-specific coefficient matrices to its projected payload, then applies SiLU. The recurrent readout uses the resulting mixed projected Q. In ordinary QK attention, a change in the current query can change the ordering of two historical candidates with fixed keys. In the pseudo-query mixer, fixing the two historical keys at a given step fixes their weight ratio exp( rX,g t,δ 1 − rX,g t,δ 2 ). A change in the current token’s key can still change the softmax denominator and hence the absolute weight of each historical candidate.                  
+
+> Table 9. Query and key operands and coefficient normalization for the four local mixers. Mixer Query operand Key operand for offset δCoefficients Short convolution Constant scalar Learned offset scalar Signed, direct DynamicConv Projected current input Learned offset vector Signed, direct Pseudo-query SWA Learned branch/group vector Candidate key with relative RoPE Window softmax Input-dependent QK SWA Projected current query Projected candidate key Window softmax
+
+## D. Additional Local Mixing Diagnostics 
+
+To characterize how different local mixer designs combine token representations within a window, we run a series of diagnostic experiments on 340M models with short convolution, DynamicConv, or pseudo-query sliding-window attention. 15 SWGDN 
+
+Section D.1 compares how DynamicConv and sliding-window attention distribute weight across the four offsets in each of the Q, K, and V branches and reports entropy statistics for all three mixers. Section D.2 examines how well the mixed keys distinguish lexical identity across prefixes and estimates the effective dimensionality of their covariance. 
+
+D.1. Local weight distributions and kernel entropy Protocol. We compare how sliding-window attention and DynamicConv distribute weight across the current token and its three predecessors. For each Q, K, and V branch, we use the sliding-window softmax weights directly. For DynamicConv, we normalize the absolute effective coefficients as pδ = |cδ |/ P 
+
+> j
+
+|cj |, where c = (1 + w0, w 1, w 2, w 3) includes the identity term at the current position. We exclude rows with P 
+
+> j
+
+|cj | ≤ 10 −12 . We pool observations over positions and heads for sliding-window attention and over positions and channels for DynamicConv, weighting all 18 layers equally. Table 10 reports the mean normalized weight at each offset and how often that offset has the largest weight. In both sliding-window models, the current token and its immediate predecessor together receive 87–94% of the mean weight in each of the Q, K, and V branches. The predecessor often receives the largest weight in V, doing so in 35.0% of SWKDA-G1 windows and 41.8% of SWGDN2-G1 windows. In DynamicConv’s V branch, the current position has the largest absolute effective coefficient in 96.2% of position–channel pairs and receives 77.7% of the mean normalized coefficient magnitude. In the V branch, DynamicConv concentrates its coefficient magnitude at the current token, and sliding-window attention assigns a larger share of its normalized weight to the preceding token than DynamicConv does. At the three earlier offsets, the signed coefficients average close to zero, with 43–55% negative depending on the branch and offset.                                                                                                   
+
+> Table 10. Q/K/V weight distributions at all four lags, in percent. DynamicConv statistics use the absolute magnitudes of the effective coefficients. Argmax frequency (%) Mean weight (%) Model Branch tt−1t−2t−3tt−1t−2t−3
+> SWKDA-G1 Q93.59 5.74 0.54 0.13 77.84 15.88 3.77 2.51 K62.15 31.81 4.33 1.72 55.88 32.39 8.50 3.24 V60.86 35.01 3.73 0.40 55.36 35.28 7.58 1.78 SWGDN2-G1 Q69.97 29.04 0.95 0.04 61.48 31.78 5.26 1.48 K66.88 27.33 4.50 1.30 57.76 30.33 8.89 3.02 V52.25 41.79 5.00 0.96 47.74 39.23 10.34 2.68 GDN2 + DynamicConv Q76.08 21.23 2.38 0.31 59.43 24.98 9.89 5.70 K82.58 14.73 2.17 0.52 62.68 21.90 9.37 6.04 V96.22 3.55 0.22 0.01 77.67 13.59 5.22 3.52
+
+We report the mean entropy E[H(p)] , the entropy of the mean weights H(E[p]) , their Jensen gap, and the mean maximum weight E[max δ pδ ], with H(p) = − P 
+
+> δ
+
+pδ log pδ . The expectation is over positions within each head and layer for G1, and over position–channel pairs within each layer for DynamicConv. We compute the Jensen gap at that level before averaging. For the KDA and GDN2 short convolutions, we report entropy over the four absolute-normalized learned taps without an added identity, averaging over channels and layers. The uniform reference is log 4 ≈ 1.3863 nats. The V branch has the largest Jensen gap in both G1 models, indicating that its offset distribution varies the most across positions. DynamicConv has larger gaps in Q and K than in V. In both short-convolution baselines, K has the highest tap entropy, indicating a more even distribution of absolute coefficient magnitudes across offsets (Table 11). The three local mixers exhibit distinct branch-level patterns (Table 11). In both short-convolution baselines, K has the highest tap entropy, indicating a more even distribution of absolute coefficients across the four offsets. In both sliding-window models, V has the largest Jensen gap and Q the smallest, indicating that the offset weights vary most across positions in V. In DynamicConv, V has both the lowest entropy and the smallest Jensen gap, so its normalized coefficient magnitudes are more concentrated and less variable than those of Q and K. Among the G1 models, V has the largest entropy difference (0.6083 nats for SWKDA-G1 and 0.7295 nats for SWGDN2-G1). We hypothesize that channel-wise write gating in GDN2 partly accounts for this difference. When information from neighboring tokens is represented in different value channels, the local mixer can aggregate several sources and the write 16 SWGDN                                                                        
+
+> Table 11. Local weight and kernel statistics by model and branch. Entropies and Jensen gaps are in nats. Dashes indicate that only the static-tap entropy is reported. The definitions of normalized weights differ across mixer types. Model Branch E[H(p)] H(E[p]) Jensen gap Mean max. SWKDA-G1 Q0.5679 0.6405 0.0726 0.8002 K0.6582 0.7677 0.1094 0.7418 V0.6083 0.7618 0.1535 0.7639 SWGDN2-G1 Q0.6156 0.7091 0.0935 0.7669 K0.7124 0.8195 0.1071 0.7151 V0.7295 0.8773 0.1479 0.7054 GDN2 + DynamicConv Q0.8437 1.0144 0.1708 0.6710 K0.8245 1.0146 0.1901 0.6858 V0.6374 0.7364 0.0990 0.7891 KDA Q0.7162 ———K0.8332 ———V0.7173 ———GDN2 Q0.8754 ———K0.9875 ———V0.9073 ———
+
+gate can then regulate which components enter the state. In SWKDA-G1, a single scalar per head scales the entire candidate value. The local mixer may therefore concentrate weight on fewer source positions before the write. Among the G1 models in Table 11, the largest entropy difference occurs in the V branch (0.608 nats for SWKDA-G1 and 0.730 nats for SWGDN2-G1). We hypothesize that channel-wise write gating partly accounts for this difference. When information from neighboring tokens is represented in different value channels, the local mixer can aggregate several sources and the write gate can then regulate which components enter the state. In SWKDA-G1, a single scalar per head scales the entire candidate value. The local mixer may therefore have a greater incentive to concentrate weight on a few source positions before the write. This explanation depends on how well the value representation separates information from different sources across channels. Concentrated weights can still yield similar learning pairs across consecutive positions. A token can receive a large weight at offset zero in one window and again at offset one after the window advances. When this source contributes substantially to both K and V, the two updates can use related keys and values even if each window assigns most of its weight to a small number of positions. This distinction helps explain how SWKDA-G1 can have lower local weight entropy than SWGDN2-G1 while still producing more similar adjacent learning pairs than its own short-convolution baseline. In both backbones, the largest reduction in joint K/V distance occurs at the one-token offset, where the windows share three of their four source tokens (Table 2). 
+
+D.2. Key geometry 
+
+We evaluate mixed keys on 256 synthetic local lexical cases, restricting the identity-gap calculation to the 154 cases where the changed token lies within the four-token window. The identity gap is the mean cosine similarity for the same lexical item under different prefixes minus that for different items under different prefixes, averaged over heads, cases and layers. We also measure the participation ratio (P 
+
+> i
+
+λi)2/ P 
+
+> i
+
+λ2 
+
+> i
+
+of centered, L2-normalized key covariance on 64 natural validation blocks, averaging over heads and layers. These are descriptive measurements of separately trained representations.                
+
+> Table 12. Mixed-key geometry at the final checkpoints. Identity gap and participation ratio are averaged over 18 layers. Model Identity gap Participation ratio GDN2 0.0567 16.10 GDN2 + DynamicConv 0.0205 14.02 SWGDN2-G1 0.0187 12.04 SWGDN2-G16 0.0186 13.41 KDA 0.0400 11.57 SWKDA-G1 0.0158 12.26
+
+17 SWGDN 
+
+The identity gap is smaller for G1 than its baseline in both backbones (Table 12), whereas the participation ratio changes in opposite directions. 
+
+## E. Repeated Source Contribution Intervention 
+
+To clarify the role of subsequent contributions from the same source token in this process, we use the final 340M/15B SWKDA-G1 checkpoint (step 57,221, seed 3407) and 32 separate validation sequences of 2,048 tokens, with 16 predefined anchors per sequence and all 16 heads in layers 1, 9, and 18. Each intervention starts from the original post-write state St
+
+at anchor t. At selected positions among the next three writes, we subtract the anchor token’s weighted K and V terms before SiLU and apply the native key normalization after the edit. We keep the softmax weights, queries, update rates, and decay factors fixed. At each edited position, the magnitude control removes another token’s terms with the closest joint preactivation K/V norm and rescales the edit to match the anchor token’s edit norm. We compare the original trajectory, removal at all three later positions, the magnitude control, and selective restoration. We replay the states in FP64 from a BF16 forward trace and measure Rt(St+j ) after each write. The window-end residual at 
+
+j = 3 includes decay. Intervals in Table 13 are paired 95% bootstrap intervals over sequences at this checkpoint. At layer 9, removing the anchor token’s later contributions raises the window-end residual by 0.02145, compared with 0.00543 for the magnitude control. Restoring the first contribution reverses most of the increase, and restoring the second yields a smaller gain (Table 13). In the stricter test, 3.41% of head–anchor pairs at layer 9 and 2.39% at layer 18 show a residual decrease at both of the first two writes and lose that decrease at each write when the source term is removed from the same post-decay state. With decay included, the original layer-9 residual still rises by 0.23527 on average from the anchor write to the window end.                             
+
+> Table 13. Effects of removing and restoring a source token’s contributions to later K/V mixtures on the normalized anchor residual at the window end. Residual differences are reported in units of 10 −3. Positive values favor the original trajectory or the restored contribution. The last column compares restoring the first two contributions with restoring only the first. Layer Removal vs. original Removal vs. magnitude control Restore first Also restore second 11.82 [1 .44 ,2.25] 0.61 [ −0.42 ,1.42] 1.76 [1 .36 ,2.19] −0.09 [ −0.20 ,0.01]
+> 921 .45 [20 .05 ,22 .86] 16 .02 [14 .59 ,17 .47] 17 .80 [16 .60 ,19 .07] 2.26 [1 .96 ,2.58]
+> 18 11 .35 [10 .45 ,12 .41] 6.77 [6 .00 ,7.53] 8.96 [8 .28 ,9.63] 1.14 [0 .82 ,1.48]
+
+In SWGDN2-G1, G16, and G64, we apply the same edits within each K/V group while fixing the original erase and write gates. Removing the source terms lowers the fraction of first writes that reduce the anchor residual at each measured layer. At layer 9, restoring the second contribution after restoring the first increases the window-end residual in all three variants. In a separate S-NIAH-1 diagnostic on 32 prompts at length 1K, we remove the weighted contributions of the final evidence-number token from the next three K/V mixtures, replay the affected layer with the native kernel, and inject its recurrent readout at the first answer-token prediction position. At layer 9, removal changes the teacher-forced first-token NLL by +0 .00213 nats in SWKDA-G1 (paired 95% interval [−0.00114 , 0.00639] ) and +0 .00753 nats in SWGDN2-G1 ([0 .00205 , 0.01361] ). The intervals for SWGDN2-G16 and G64 span zero. These estimates describe individual layers and checkpoints. 18

@@ -41,7 +41,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-29</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-30</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 17 篇</strong>
@@ -51,7 +51,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>3</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>14</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-29 00:29:07 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-11-30 01:24:14 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -62,7 +62,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日精选17篇人形机器人与强化学习论文，精读2篇CarlHOI与DiffGR00T均获8.0分，聚焦受限环境下的多体交互泛化与全身视觉-语言-动作训练。最值得关注的是反事实预测想象提升人形物体交互泛化性，以及执行感知的可微训练让VLA模型更贴合真实控制。普通读者可优先读这两篇精读，再顺带浏览CHAMP的全身运动先验与RetraQ的流策略引导。</p>
+<p>2026-11-30 日报成功筛选出 17 篇论文，其中精读 2 篇均得到 8.0 分，聚焦人形机器人控制。最值得看的是《$ζ_0$》将场景与身体前瞻结合的世界动作模型，以及《CarlHOI》面向受限环境的多人形物体交互反事实预测。普通读者可优先从这两篇精读论文入手，再按需浏览关于重尾隐私优化与多模态策略安全过滤的速读论文。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -74,9 +74,9 @@
     <strong class="dpr-home-dashboard-count">3 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="CarlHOI: Counterfactual Predictive Imagination for Generalizable Multi-Humanoid Object Interaction under Constrained Environments">CarlHOI: Counterfactual Predictive Imagination for Generalizable Multi-Humanoid Object Interaction under Constrained Environments</span></li><li><span class="dpr-home-dashboard-paper-title" title="DiffGR00T: Execution-Aware Differentiable Training for Humanoid Whole-Body Vision-Language-Action Models">DiffGR00T: Execution-Aware Differentiable Training for Humanoid Whole-Body Vision-Language-Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Policy and Value Iteration for Entropy-Regularized Stochastic Control">Policy and Value Iteration for Entropy-Regularized Stochastic Control</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="$ζ_0$: A Framework for World Action Models with Joint Scene and Body Foresight in Humanoid Control">$ζ_0$: A Framework for World Action Models with Joint Scene and Body Foresight in Humanoid Control</span></li><li><span class="dpr-home-dashboard-paper-title" title="CarlHOI: Counterfactual Predictive Imagination for Generalizable Multi-Humanoid Object Interaction under Constrained Environments">CarlHOI: Counterfactual Predictive Imagination for Generalizable Multi-Humanoid Object Interaction under Constrained Environments</span></li><li><span class="dpr-home-dashboard-paper-title" title="DiffGR00T: Execution-Aware Differentiable Training for Humanoid Whole-Body Vision-Language-Action Models">DiffGR00T: Execution-Aware Differentiable Training for Humanoid Whole-Body Vision-Language-Action Models</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">hum-ctrl <strong>2</strong></span><span class="dpr-home-dashboard-tag">rl-control <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">hum-ctrl <strong>3</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -87,9 +87,9 @@
     <strong class="dpr-home-dashboard-count">14 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="CHAMP: Coordinated Humanoid Loco-Manipulation with Whole-Body Motion Priors">CHAMP: Coordinated Humanoid Loco-Manipulation with Whole-Body Motion Priors</span></li><li><span class="dpr-home-dashboard-paper-title" title="Random Feature Neural Networks for Stochastic Optimal Control">Random Feature Neural Networks for Stochastic Optimal Control</span></li><li><span class="dpr-home-dashboard-paper-title" title="RetraQ: Manifold-Constrained Critic Guidance for Flow Policies in RL">RetraQ: Manifold-Constrained Critic Guidance for Flow Policies in RL</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Optimal User-Level Private Stochastic Convex Optimization and Mean Estimation with Heavy Tails">Optimal User-Level Private Stochastic Convex Optimization and Mean Estimation with Heavy Tails</span></li><li><span class="dpr-home-dashboard-paper-title" title="Specification-Aware Sparse Differentiation: Planning under Signal Temporal Logic with Sparsemax Robustness">Specification-Aware Sparse Differentiation: Planning under Signal Temporal Logic with Sparsemax Robustness</span></li><li><span class="dpr-home-dashboard-paper-title" title="Predictive Safety Filter for Multi-Modal Learned Policies">Predictive Safety Filter for Multi-Modal Learned Policies</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rl-control <strong>9</strong></span><span class="dpr-home-dashboard-tag">hum-ctrl <strong>4</strong></span><span class="dpr-home-dashboard-tag">neural-arch <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">rl-control <strong>8</strong></span><span class="dpr-home-dashboard-tag">hum-ctrl <strong>4</strong></span><span class="dpr-home-dashboard-tag">koopman-rl <strong>1</strong></span><span class="dpr-home-dashboard-tag">neural-arch <strong>1</strong></span></div>
 </section>
 </div>
 
